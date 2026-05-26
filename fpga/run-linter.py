@@ -78,9 +78,6 @@ def parse_project(xpr: Path) -> Tuple[str, Set[str], Set[str], Set[str]]:
             elif child.tag == 'Config' and fileset.attrib['Type'] == 'DesignSrcs':
                 topname = child.xpath("./Option[@Name='TopModule']")[0].attrib['Val']
                 
-    if skipped_ip_count:
-        print("HDL lint skipped {} Vivado IP file(s)".format(skipped_ip_count))
-
     return (topname, headerlist, srclist, inclist)
 
 def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[str], inclist: Set[str]):
@@ -90,6 +87,12 @@ def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[st
         print("ERROR: verilator was not found in PATH.", file=sys.stderr)
         print("Install verilator in the CI image, set VERILATOR, or remove the HDL lint step from .gitlab-ci.yml.", file=sys.stderr)
         sys.exit(127)
+
+    env = os.environ.copy()
+    if "VERILATOR_ROOT" not in env:
+        verilator_root = Path(verilator).resolve().parent.parent / "share" / "verilator"
+        if verilator_root.is_dir():
+            env["VERILATOR_ROOT"] = str(verilator_root)
 
     args = [
         verilator,
@@ -107,22 +110,27 @@ def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[st
     args += sorted(headerlist)
     args += srclist
 
-    print("HDL lint top module:", topname)
-    print(
-        "HDL lint inputs: {} header files, {} source files, {} include directories".format(
-            len(headerlist), len(srclist), len(inclist)
-        )
-    )
-
     with linter_log.open("w", encoding="utf-8") as log:
-        res = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT)
+        res = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, env=env)
     if res.returncode != 0:
-        print("HDL lint failed. Verilator output:")
-        print(linter_log.read_text(encoding="utf-8", errors="replace"))
-        print("Return code of verilator is", res.returncode)
-        print("See", linter_log)
+        log_text = linter_log.read_text(encoding="utf-8", errors="replace")
+        error_lines = [
+            line for line in log_text.splitlines()
+            if "%Error" in line or "Error:" in line or "ERROR:" in line
+        ]
+        print("HDL lint failed.")
+        if error_lines:
+            print("Key errors:")
+            for line in error_lines[:20]:
+                print(line)
+            if len(error_lines) > 20:
+                print("... {} more error lines omitted".format(len(error_lines) - 20))
+        else:
+            print("No explicit error line found in Verilator output.")
+        print("Return code:", res.returncode)
+        print("Full log:", linter_log)
         sys.exit(res.returncode)
-    print("HDL lint passed. See", linter_log)
+    print("HDL lint passed.")
 
 if __name__ == "__main__":
     try:
