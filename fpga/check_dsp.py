@@ -3,6 +3,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import List
 
 
 def usage() -> None:
@@ -35,7 +36,7 @@ def extract_dsp_used(report: Path) -> int:
     return max(used_values)
 
 
-def main(argv: list[str]) -> int:
+def main(argv: List[str]) -> int:
     if len(argv) not in (2, 3):
         usage()
         return 2
