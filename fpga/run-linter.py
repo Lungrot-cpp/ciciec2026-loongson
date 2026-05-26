@@ -89,7 +89,7 @@ def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[st
         sys.exit(127)
 
     env = os.environ.copy()
-    if "VERILATOR_ROOT" not in env:
+    if os.name == "nt" and "VERILATOR_ROOT" not in env:
         verilator_root = Path(verilator).resolve().parent.parent / "share" / "verilator"
         if verilator_root.is_dir():
             env["VERILATOR_ROOT"] = str(verilator_root)
@@ -101,6 +101,7 @@ def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[st
         "-Wno-fatal",
         "-Wno-DECLFILENAME",
         "-Wno-PINCONNECTEMPTY",
+        "-Wno-TIMESCALEMOD",
         "-Wno-UNUSED",
         "-GSIMULATION=1",
     ]
