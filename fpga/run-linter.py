@@ -87,10 +87,20 @@ def run_linter(prjdir: Path, topname: str, srclist: Set[str], inclist: Set[str])
     incargs = [ '-I' + i for i in inclist]
     args += incargs
     args += srclist
-    # print(args)
+
+    print("HDL lint top module:", topname)
+    print("HDL lint source files:")
+    for src in sorted(srclist):
+        print("  -", src)
+    print("HDL lint include directories:")
+    for inc in sorted(inclist):
+        print("  -", inc)
+
     with linter_log.open("w", encoding="utf-8") as log:
         res = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT)
     if res.returncode != 0:
+        print("HDL lint failed. Verilator output:")
+        print(linter_log.read_text(encoding="utf-8", errors="replace"))
         print("Return code of verilator is", res.returncode)
         print("See", linter_log)
         sys.exit(res.returncode)
