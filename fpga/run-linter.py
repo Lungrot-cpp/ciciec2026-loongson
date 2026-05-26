@@ -20,13 +20,20 @@ def transcoding(src: Path, target: Path):
     with src.open("rb") as fd:
         rawdata = fd.read()
         res = chardet.detect(rawdata)
-        encoding = res['encoding'] if res['confidence'] > 0.5 else "GBK"
-        try:
-            s = rawdata.decode(encoding)
-        except:
-            print("Transcoding", src, ':')
-            traceback.print_exc()
-            s = rawdata.decode(encoding, 'replace')
+        detected = res['encoding'] if res['confidence'] > 0.5 else None
+        encodings = ["utf-8", "gb18030"]
+        if detected and detected.lower() not in ("utf-8", "gb18030"):
+            encodings.append(detected)
+
+        for encoding in encodings:
+            try:
+                s = rawdata.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            print("Transcoding", src, "with replacement characters")
+            s = rawdata.decode("utf-8", "replace")
         with target.open("wb") as wfd:
             wfd.write(s.encode('utf-8'))
 
@@ -47,9 +54,11 @@ def parse_project(xpr: Path) -> Tuple[str, Set[str], Set[str]]:
         for child in fileset:
             if child.tag == 'File':
                 tmp = child.attrib['Path']
+                if tmp.endswith((".xci", ".xcix")):
+                    print("Skipping Vivado IP file", tmp)
+                    continue
                 tmp = tmp.replace('$PSRCDIR', str(srcdir))
                 tmp = tmp.replace('$PPRDIR', str(prjdir))
-                tmp = tmp.replace(".xci", '_stub.v')
                 vlog = Path(tmp)
                 if not vlog.is_file():
                     print("Source file", vlog, "does not exist")
@@ -68,7 +77,12 @@ def parse_project(xpr: Path) -> Tuple[str, Set[str], Set[str]]:
 
 def run_linter(prjdir: Path, topname: str, srclist: Set[str], inclist: Set[str]):
     linter_log = prjdir / "linter.log"
-    args = ["verilator","--lint-only","-Wall","-Wno-DECLFILENAME","-Wno-PINCONNECTEMPTY","-Wno-UNUSED"]
+    if not shutil.which("verilator"):
+        print("ERROR: verilator was not found in PATH.", file=sys.stderr)
+        print("Install verilator in the CI image, or remove the HDL lint step from .gitlab-ci.yml.", file=sys.stderr)
+        sys.exit(127)
+
+    args = ["verilator","--lint-only","-Wall","-Wno-DECLFILENAME","-Wno-PINCONNECTEMPTY","-Wno-UNUSED","-GSIMULATION=1"]
     args += ['--top-module', topname]
     incargs = [ '-I' + i for i in inclist]
     args += incargs
