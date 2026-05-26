@@ -16,19 +16,19 @@ def extract_dsp_used(report: Path) -> int:
 
     used_values = []
     for line in report.read_text(errors="replace").splitlines():
-        if "DSP" not in line.upper():
+        stripped = line.strip()
+        if not stripped.startswith("|") or "DSP" not in stripped.upper():
             continue
 
-        columns = [col.strip() for col in line.strip().strip("|").split("|")]
-        if len(columns) >= 2 and re.search(r"DSP", columns[0], re.IGNORECASE):
-            match = re.search(r"\d+", columns[1])
-            if match:
-                used_values.append(int(match.group(0)))
-                continue
+        columns = [col.strip() for col in stripped.strip("|").split("|")]
+        if len(columns) < 2:
+            continue
+        if not re.fullmatch(r"DSPs?", columns[0], re.IGNORECASE):
+            continue
 
-        numbers = [int(n) for n in re.findall(r"\b\d+\b", line)]
-        if numbers:
-            used_values.append(numbers[0])
+        match = re.fullmatch(r"\d+", columns[1])
+        if match:
+            used_values.append(int(match.group(0)))
 
     if not used_values:
         raise ValueError(f"No DSP utilization row found in {report}")
