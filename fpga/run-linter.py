@@ -9,6 +9,9 @@ import shutil
 import subprocess
 import traceback
 
+def usage():
+    print("Usage: python3 run-linter.py <path-to-vivado-xpr>", file=sys.stderr)
+
 def is_header(f: Path):
     with f.open('rb') as fd:
         return -1 == fd.read().find(b'endmodule')
@@ -71,14 +74,30 @@ def run_linter(prjdir: Path, topname: str, srclist: Set[str], inclist: Set[str])
     args += incargs
     args += srclist
     # print(args)
-    res = subprocess.run(args)
+    with linter_log.open("w", encoding="utf-8") as log:
+        res = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT)
     if res.returncode != 0:
         print("Return code of verilator is", res.returncode)
+        print("See", linter_log)
+        sys.exit(res.returncode)
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) != 2:
+            usage()
+            sys.exit(2)
         xpr = Path(sys.argv[1])
+        if not xpr.is_file():
+            print("Vivado project file does not exist:", xpr, file=sys.stderr)
+            sys.exit(2)
         topname, srclist, inclist = parse_project(xpr)
+        if not topname:
+            print("Top module was not found in project:", xpr, file=sys.stderr)
+            sys.exit(1)
+        if not srclist:
+            print("No Verilog source files were found in project:", xpr, file=sys.stderr)
+            sys.exit(1)
         run_linter(xpr.parent, topname, srclist, inclist)
-    except:
+    except Exception:
         traceback.print_exc()
+        sys.exit(1)
