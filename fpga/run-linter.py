@@ -37,16 +37,19 @@ def transcoding(src: Path, target: Path):
         with target.open("wb") as wfd:
             wfd.write(s.encode('utf-8'))
 
-def parse_project(xpr: Path) -> Tuple[str, Set[str], Set[str]]:
+def parse_project(xpr: Path) -> Tuple[str, Set[str], Set[str], Set[str]]:
     prjname = os.path.splitext(xpr.name)[0]
-    prjdir = xpr.parent
+    prjdir = xpr.parent.resolve()
+    repo_root = prjdir.parent.parent
     srcdir = prjdir / (prjname + ".srcs")
     topname = ''
     target = prjdir / '.lint'
 
     tree = etree.parse(str(xpr))
     srclist = set()
+    headerlist = set()
     inclist = set()
+    skipped_ip_count = 0
     for fileset in tree.xpath("/Project/FileSets/FileSet"):
         if fileset.attrib['Type'] != 'DesignSrcs' and \
             fileset.attrib['Type'] != 'BlockSrcs':
@@ -55,35 +58,41 @@ def parse_project(xpr: Path) -> Tuple[str, Set[str], Set[str]]:
             if child.tag == 'File':
                 tmp = child.attrib['Path']
                 if tmp.endswith((".xci", ".xcix")):
-                    print("Skipping Vivado IP file", tmp)
+                    skipped_ip_count += 1
                     continue
                 tmp = tmp.replace('$PSRCDIR', str(srcdir))
                 tmp = tmp.replace('$PPRDIR', str(prjdir))
-                vlog = Path(tmp)
+                vlog = Path(tmp).resolve()
                 if not vlog.is_file():
                     print("Source file", vlog, "does not exist")
                     continue
-                vlog_target = target / vlog.relative_to(prjdir)
+                vlog_target = target / vlog.relative_to(repo_root)
                 vlog_target.parent.mkdir(exist_ok=True, parents=True)
                 # shutil.copy(vlog, vlog_target)
                 transcoding(vlog, vlog_target)
                 inclist.add(str(vlog_target.parent))
-                if not is_header(vlog_target):
+                if is_header(vlog_target):
+                    headerlist.add(str(vlog_target))
+                else:
                     srclist.add(str(vlog_target))
             elif child.tag == 'Config' and fileset.attrib['Type'] == 'DesignSrcs':
                 topname = child.xpath("./Option[@Name='TopModule']")[0].attrib['Val']
                 
-    return (topname, srclist, inclist)
+    if skipped_ip_count:
+        print("HDL lint skipped {} Vivado IP file(s)".format(skipped_ip_count))
 
-def run_linter(prjdir: Path, topname: str, srclist: Set[str], inclist: Set[str]):
+    return (topname, headerlist, srclist, inclist)
+
+def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[str], inclist: Set[str]):
     linter_log = prjdir / "linter.log"
-    if not shutil.which("verilator"):
+    verilator = os.environ.get("VERILATOR") or shutil.which("verilator") or shutil.which("verilator_bin.exe")
+    if not verilator:
         print("ERROR: verilator was not found in PATH.", file=sys.stderr)
-        print("Install verilator in the CI image, or remove the HDL lint step from .gitlab-ci.yml.", file=sys.stderr)
+        print("Install verilator in the CI image, set VERILATOR, or remove the HDL lint step from .gitlab-ci.yml.", file=sys.stderr)
         sys.exit(127)
 
     args = [
-        "verilator",
+        verilator,
         "--lint-only",
         "-Wall",
         "-Wno-fatal",
@@ -95,17 +104,15 @@ def run_linter(prjdir: Path, topname: str, srclist: Set[str], inclist: Set[str])
     args += ['--top-module', topname]
     incargs = [ '-I' + i for i in inclist]
     args += incargs
+    args += sorted(headerlist)
     args += srclist
 
     print("HDL lint top module:", topname)
-    print("HDL lint source files:")
-    for src in sorted(srclist):
-        print("  -", src)
-    print("HDL lint include directories:")
-    for inc in sorted(inclist):
-        print("  -", inc)
-    print("HDL lint command:")
-    print("  " + " ".join(args))
+    print(
+        "HDL lint inputs: {} header files, {} source files, {} include directories".format(
+            len(headerlist), len(srclist), len(inclist)
+        )
+    )
 
     with linter_log.open("w", encoding="utf-8") as log:
         res = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT)
@@ -115,6 +122,7 @@ def run_linter(prjdir: Path, topname: str, srclist: Set[str], inclist: Set[str])
         print("Return code of verilator is", res.returncode)
         print("See", linter_log)
         sys.exit(res.returncode)
+    print("HDL lint passed. See", linter_log)
 
 if __name__ == "__main__":
     try:
@@ -125,14 +133,14 @@ if __name__ == "__main__":
         if not xpr.is_file():
             print("Vivado project file does not exist:", xpr, file=sys.stderr)
             sys.exit(2)
-        topname, srclist, inclist = parse_project(xpr)
+        topname, headerlist, srclist, inclist = parse_project(xpr)
         if not topname:
             print("Top module was not found in project:", xpr, file=sys.stderr)
             sys.exit(1)
         if not srclist:
             print("No Verilog source files were found in project:", xpr, file=sys.stderr)
             sys.exit(1)
-        run_linter(xpr.parent, topname, srclist, inclist)
+        run_linter(xpr.parent, topname, headerlist, srclist, inclist)
     except Exception:
         traceback.print_exc()
         sys.exit(1)
