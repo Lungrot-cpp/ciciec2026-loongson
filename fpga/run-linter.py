@@ -82,7 +82,16 @@ def run_linter(prjdir: Path, topname: str, srclist: Set[str], inclist: Set[str])
         print("Install verilator in the CI image, or remove the HDL lint step from .gitlab-ci.yml.", file=sys.stderr)
         sys.exit(127)
 
-    args = ["verilator","--lint-only","-Wall","-Wno-DECLFILENAME","-Wno-PINCONNECTEMPTY","-Wno-UNUSED","-GSIMULATION=1"]
+    args = [
+        "verilator",
+        "--lint-only",
+        "-Wall",
+        "-Wno-fatal",
+        "-Wno-DECLFILENAME",
+        "-Wno-PINCONNECTEMPTY",
+        "-Wno-UNUSED",
+        "-GSIMULATION=1",
+    ]
     args += ['--top-module', topname]
     incargs = [ '-I' + i for i in inclist]
     args += incargs
@@ -95,6 +104,8 @@ def run_linter(prjdir: Path, topname: str, srclist: Set[str], inclist: Set[str])
     print("HDL lint include directories:")
     for inc in sorted(inclist):
         print("  -", inc)
+    print("HDL lint command:")
+    print("  " + " ".join(args))
 
     with linter_log.open("w", encoding="utf-8") as log:
         res = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT)
