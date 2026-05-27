@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import traceback
+import re
 
 def usage():
     print("Usage: python3 run-linter.py <path-to-vivado-xpr>", file=sys.stderr)
@@ -94,8 +95,111 @@ def verilator_supports_warning(verilator: str, env, warning: str) -> bool:
         )
         return "Unknown warning specified" not in res.stdout
 
+def strip_verilog_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//.*", "", text)
+
+def find_module_body(text: str, module_name: str) -> str:
+    pattern = re.compile(r"\bmodule\s+" + re.escape(module_name) + r"\b.*?\bendmodule\b", re.S)
+    m = pattern.search(text)
+    return m.group(0) if m else ""
+
+def find_top_source(topname: str, srclist: Set[str]) -> Tuple[Path, str]:
+    module_re = re.compile(r"\bmodule\s+" + re.escape(topname) + r"\b")
+    for src in sorted(srclist):
+        path = Path(src)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if module_re.search(strip_verilog_comments(text)):
+            return path, text
+    return Path(), ""
+
+def module_is_instantiated(module_name: str, text: str) -> bool:
+    code = strip_verilog_comments(text)
+    pattern = re.compile(
+        r"(?<!\bmodule\s)\b"
+        + re.escape(module_name)
+        + r"\s*(?:#\s*\(.*?\)\s*)?[A-Za-z_][A-Za-z0-9_$]*\s*\(",
+        re.S,
+    )
+    return bool(pattern.search(code))
+
+def extract_module_definitions(sources: Set[str]) -> Tuple[dict, dict]:
+    module_sources = {}
+    module_bodies = {}
+    for src in sorted(sources):
+        path = Path(src)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        code = strip_verilog_comments(text)
+        for m in re.finditer(r"\bmodule\s+([A-Za-z_][A-Za-z0-9_$]*)\b.*?\bendmodule\b", code, re.S):
+            name = m.group(1)
+            module_sources.setdefault(name, path)
+            module_bodies.setdefault(name, m.group(0))
+    return module_sources, module_bodies
+
+def find_instantiated_modules(text: str, module_names: Set[str]) -> Set[str]:
+    return {
+        module
+        for module in module_names
+        if module_is_instantiated(module, text)
+    }
+
+def find_reachable_modules(topname: str, module_bodies: dict) -> Set[str]:
+    reachable = set()
+    pending = [topname]
+    module_names = set(module_bodies)
+    while pending:
+        module = pending.pop()
+        if module in reachable:
+            continue
+        reachable.add(module)
+        body = module_bodies.get(module, "")
+        for child in find_instantiated_modules(body, module_names - reachable):
+            pending.append(child)
+    return reachable
+
+def run_design_sanity_checks(prjdir: Path, topname: str, srclist: Set[str]):
+    issues = []
+    top_source, top_text = find_top_source(topname, srclist)
+    if not top_text:
+        issues.append("Top module '{}' was not found in lint source set.".format(topname))
+    else:
+        for lineno, line in enumerate(top_text.splitlines(), start=1):
+            if "add your code" in line.lower():
+                issues.append(
+                    "{}:{}: template placeholder remains in top module; the SoC integration is likely incomplete.".format(
+                        top_source, lineno
+                    )
+                )
+
+        module_sources, module_bodies = extract_module_definitions(srclist)
+        reachable_modules = find_reachable_modules(topname, module_bodies)
+        unreachable_modules = sorted(set(module_bodies) - reachable_modules)
+        if len(module_bodies) >= 20 and len(unreachable_modules) > len(module_bodies) // 2:
+            shown_modules = ", ".join(unreachable_modules[:12])
+            if len(unreachable_modules) > 12:
+                shown_modules += ", ..."
+            issues.append(
+                "{}: only {} of {} project modules are reachable from top '{}'; unreachable modules include: {}.".format(
+                    top_source,
+                    len(reachable_modules & set(module_bodies)),
+                    len(module_bodies),
+                    topname,
+                    shown_modules,
+                )
+            )
+
+    if issues:
+        sanity_log = prjdir / "linter-sanity.log"
+        sanity_log.write_text("\n".join(issues) + "\n", encoding="utf-8")
+        print("HDL sanity check failed.")
+        for issue in issues:
+            print(issue)
+        print("Full log:", sanity_log)
+        sys.exit(1)
+
 def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[str], inclist: Set[str]):
     linter_log = prjdir / "linter.log"
+    linter_args = prjdir / "linter.args"
     verilator = os.environ.get("VERILATOR") or shutil.which("verilator") or shutil.which("verilator_bin.exe")
     if not verilator:
         print("ERROR: verilator was not found in PATH.", file=sys.stderr)
@@ -132,8 +236,15 @@ def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[st
     args += sorted(headerlist)
     args += srclist
 
+    if os.name == "nt":
+        response_args = [str(arg).replace("\\", "/") for arg in args[1:]]
+        linter_args.write_text("\n".join(response_args) + "\n", encoding="utf-8")
+        run_args = [verilator, "-f", str(linter_args)]
+    else:
+        run_args = args
+
     with linter_log.open("w", encoding="utf-8") as log:
-        res = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, env=env)
+        res = subprocess.run(run_args, stdout=log, stderr=subprocess.STDOUT, env=env)
     if res.returncode != 0:
         log_text = linter_log.read_text(encoding="utf-8", errors="replace")
         error_lines = [
@@ -170,6 +281,7 @@ if __name__ == "__main__":
         if not srclist:
             print("No Verilog source files were found in project:", xpr, file=sys.stderr)
             sys.exit(1)
+        run_design_sanity_checks(xpr.parent, topname, srclist)
         run_linter(xpr.parent, topname, headerlist, srclist, inclist)
     except Exception:
         traceback.print_exc()
