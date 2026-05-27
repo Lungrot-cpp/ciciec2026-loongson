@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Tuple, List, Set
 import shutil
 import subprocess
+import tempfile
 import traceback
 
 def usage():
@@ -77,8 +78,21 @@ def parse_project(xpr: Path) -> Tuple[str, Set[str], Set[str], Set[str]]:
                     srclist.add(str(vlog_target))
             elif child.tag == 'Config' and fileset.attrib['Type'] == 'DesignSrcs':
                 topname = child.xpath("./Option[@Name='TopModule']")[0].attrib['Val']
-                
+
     return (topname, headerlist, srclist, inclist)
+
+def verilator_supports_warning(verilator: str, env, warning: str) -> bool:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        probe = Path(tmpdir) / "verilator_warning_probe.v"
+        probe.write_text("module verilator_warning_probe; endmodule\n", encoding="utf-8")
+        res = subprocess.run(
+            [verilator, "--lint-only", "-Wno-" + warning, str(probe)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            universal_newlines=True,
+            env=env,
+        )
+        return "Unknown warning specified" not in res.stdout
 
 def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[str], inclist: Set[str]):
     linter_log = prjdir / "linter.log"
@@ -94,6 +108,12 @@ def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[st
         if verilator_root.is_dir():
             env["VERILATOR_ROOT"] = str(verilator_root)
 
+    timescale_warning = None
+    for warning in ("TIMESCALEMOD", "TIMESCALE"):
+        if verilator_supports_warning(verilator, env, warning):
+            timescale_warning = warning
+            break
+
     args = [
         verilator,
         "--lint-only",
@@ -101,10 +121,11 @@ def run_linter(prjdir: Path, topname: str, headerlist: Set[str], srclist: Set[st
         "-Wno-fatal",
         "-Wno-DECLFILENAME",
         "-Wno-PINCONNECTEMPTY",
-        "-Wno-TIMESCALEMOD",
         "-Wno-UNUSED",
         "-GSIMULATION=1",
     ]
+    if timescale_warning:
+        args.append("-Wno-" + timescale_warning)
     args += ['--top-module', topname]
     incargs = [ '-I' + i for i in inclist]
     args += incargs
