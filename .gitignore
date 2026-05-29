@@ -6,5 +6,6 @@ tools/matmul_testdata/
 sdk/toolchains/loongson-*
 sdk/toolchains/*lib*
 sdk/software/examples/asm/obj
+tools/matmul_testdata/
 # sdk/*.mif
 # sdk/*.bin
