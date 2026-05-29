@@ -52,6 +52,7 @@ C_OBJS := $(C_SRCS:.c=.o)
 
 LINK_OBJS += $(ASM_OBJS) $(C_OBJS)
 LINK_DEPS += $(LINKER_SCRIPT)
+COPY_OUTPUT ?= 1
 
 CLEAN_OBJS += $(OBJDIR)/$(TARGET).elf $(LINK_OBJS) $(OBJDIR)/$(TARGET).s $(OBJDIR)/$(TARGET).bin $(OBJDIR)/convert $(OBJDIR)/axi_ram.coe $(OBJDIR)/axi_ram.mif $(OBJDIR)/rom.vlog
 
@@ -60,10 +61,12 @@ $(TARGET): $(LINK_OBJS) $(LINK_DEPS) convert Makefile
 	$(LA32R_OBJCOPY) -O binary $(OBJDIR)/$@.elf $(OBJDIR)/$@.bin
 	$(LA32R_OBJDUMP) --disassemble-all -S $(OBJDIR)/$@.elf > $(OBJDIR)/$@.s
 	$(OBJDIR)/convert $@.bin $(OBJDIR)/
+ifeq ($(COPY_OUTPUT),1)
 	cp ./$(OBJDIR)/axi_ram.mif $(COMMON_DIR)/../../
 	cp ./$(OBJDIR)/axi_ram.mif $(LA32RSOC_WINDOWS_HOME)/sdk
 	cp ./$(OBJDIR)/$@.bin $(COMMON_DIR)/../../
 	cp ./$(OBJDIR)/$@.bin $(LA32RSOC_WINDOWS_HOME)/sdk
+endif
 	rm -f $(LINK_OBJS)
 	rm -f $(OBJDIR)/convert
 
