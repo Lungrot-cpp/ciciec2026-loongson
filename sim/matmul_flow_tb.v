@@ -50,6 +50,7 @@ wire [31:0] base_ram_data;
 wire [31:0] ext_ram_data;
 
 reg [31:0] expected_mem [0:EXTRAM_WORDS-1];
+reg [8*256-1:0] boot_bin;
 reg [8*256-1:0] input_hex;
 reg [8*256-1:0] expected_hex;
 reg [31:0] group_num;
@@ -62,6 +63,14 @@ integer err_count;
 integer check_words;
 integer timeout_count;
 integer uart_count;
+integer file_fd;
+integer boot_word_count;
+integer boot_byte_count;
+integer boot_c0;
+integer boot_c1;
+integer boot_c2;
+integer boot_c3;
+integer preload_unknown_count;
 integer matmul_write_rsp_count;
 integer matmul_read_rsp_count;
 integer ram_read_rsp_count;
@@ -80,12 +89,15 @@ initial begin
 end
 
 initial begin
+    boot_bin = "../../../../../../sdk/user-sample.bin";
     input_hex = "../../../../../../tools/matmul_testdata/extram_input_4mb.hex";
     expected_hex = "../../../../../../tools/matmul_testdata/extram_expected_4mb.hex";
     group_num = 32'd10;
     timeout_cycles = 32'd5000000;
     progress_cycles = 32'd500000;
 
+    if (!$value$plusargs("BOOT_BIN=%s", boot_bin)) begin
+    end
     if (!$value$plusargs("INPUT_HEX=%s", input_hex)) begin
     end
     if (!$value$plusargs("EXPECTED_HEX=%s", expected_hex)) begin
@@ -118,16 +130,127 @@ initial begin
         uart_shift[i] = 32'b0;
     end
 
-    $display("[MATMUL_TB] load ExtRAM input:    %0s", input_hex);
-    $display("[MATMUL_TB] load expected image:  %0s", expected_hex);
-    $display("[MATMUL_TB] groups: %0d", group_num);
-    $readmemh(input_hex, ext_sram_sp.BRAM);
-    $readmemh(expected_hex, expected_mem);
+    $display("[MATMUL_TB] required files:");
+    check_required_file("BaseRAM program", boot_bin);
+    check_required_file("ExtRAM input", input_hex);
+    check_required_file("expected image", expected_hex);
+    $display("[MATMUL_TB] groups=%0d timeout_cycles=%0d progress_cycles=%0d",
+             group_num, timeout_cycles, progress_cycles);
+
+    load_boot_program;
+    $display("[MATMUL_TB] loading ExtRAM input into ext_sram_sp.BRAM");
+    $readmemh(input_hex, ext_sram_sp.BRAM, 0, (group_num * 80) - 1);
+    $display("[MATMUL_TB] loading expected image into expected_mem");
+    $readmemh(expected_hex, expected_mem, 0, (group_num * 80) - 1);
+    check_preload_samples;
 
     #2000;
     $display("[MATMUL_TB] release reset and start timing");
     reset = 1'b0;
 end
+
+function has_unknown32;
+    input [31:0] value;
+    begin
+        has_unknown32 = (^value === 1'bx);
+    end
+endfunction
+
+task check_required_file;
+    input [8*32-1:0] label;
+    input [8*256-1:0] path;
+    begin
+        file_fd = $fopen(path, "r");
+        if (file_fd == 0) begin
+            $display("[MATMUL_TB] FILE ERROR: missing %0s: %0s", label, path);
+            $finish;
+        end else begin
+            $display("[MATMUL_TB] FILE OK: %0s: %0s", label, path);
+            $fclose(file_fd);
+        end
+    end
+endtask
+
+task load_boot_program;
+    begin
+        for (i = 0; i < EXTRAM_WORDS; i = i + 1) begin
+            base_sram_sp.BRAM[i] = 32'b0;
+        end
+
+        boot_word_count = 0;
+        boot_byte_count = 0;
+        file_fd = $fopen(boot_bin, "rb");
+        if (file_fd == 0) begin
+            $display("[MATMUL_TB] FILE ERROR: cannot reopen BaseRAM program: %0s", boot_bin);
+            $finish;
+        end
+
+        boot_c0 = $fgetc(file_fd);
+        while (boot_c0 != -1) begin
+            boot_c1 = $fgetc(file_fd);
+            boot_c2 = $fgetc(file_fd);
+            boot_c3 = $fgetc(file_fd);
+            if (boot_c1 == -1) begin
+                boot_c1 = 0;
+            end
+            if (boot_c2 == -1) begin
+                boot_c2 = 0;
+            end
+            if (boot_c3 == -1) begin
+                boot_c3 = 0;
+            end
+
+            if (boot_word_count >= EXTRAM_WORDS) begin
+                $display("[MATMUL_TB] PRELOAD ERROR: BaseRAM program is larger than BaseRAM");
+                $finish;
+            end
+            base_sram_sp.BRAM[boot_word_count] =
+                {boot_c3[7:0], boot_c2[7:0], boot_c1[7:0], boot_c0[7:0]};
+            boot_word_count = boot_word_count + 1;
+            boot_byte_count = boot_byte_count + 4;
+            boot_c0 = $fgetc(file_fd);
+        end
+        $fclose(file_fd);
+
+        $display("[MATMUL_TB] BaseRAM program loaded from %0s", boot_bin);
+        $display("[MATMUL_TB] BaseRAM words=%0d padded_bytes=%0d sample base[0]=%08x base[1]=%08x base[2]=%08x base[3]=%08x",
+                 boot_word_count, boot_word_count * 4,
+                 base_sram_sp.BRAM[0], base_sram_sp.BRAM[1],
+                 base_sram_sp.BRAM[2], base_sram_sp.BRAM[3]);
+        if ((boot_word_count == 0) || has_unknown32(base_sram_sp.BRAM[0])) begin
+            $display("[MATMUL_TB] PRELOAD ERROR: BaseRAM program did not load a valid first word");
+            $finish;
+        end
+    end
+endtask
+
+task check_preload_samples;
+    begin
+        preload_unknown_count = 0;
+        check_words = group_num * 80;
+        if (check_words > EXTRAM_WORDS) begin
+            check_words = EXTRAM_WORDS;
+        end
+        for (i = 0; i < check_words; i = i + 1) begin
+            if (has_unknown32(ext_sram_sp.BRAM[i]) || has_unknown32(expected_mem[i])) begin
+                preload_unknown_count = preload_unknown_count + 1;
+            end
+        end
+
+        $display("[MATMUL_TB] preload sample ext[0]=%08x ext[1]=%08x ext[79]=%08x ext[80]=%08x",
+                 ext_sram_sp.BRAM[0], ext_sram_sp.BRAM[1],
+                 ext_sram_sp.BRAM[79], ext_sram_sp.BRAM[80]);
+        $display("[MATMUL_TB] preload sample exp[0]=%08x exp[1]=%08x exp[79]=%08x exp[80]=%08x",
+                 expected_mem[0], expected_mem[1],
+                 expected_mem[79], expected_mem[80]);
+        if (preload_unknown_count != 0) begin
+            $display("[MATMUL_TB] PRELOAD ERROR: %0d words contain X/Z in the checked source/result window",
+                     preload_unknown_count);
+            $finish;
+        end
+        $display("[MATMUL_TB] PRELOAD OK: checked %0d words with no X/Z", check_words);
+    end
+endtask
 
 always @(posedge clk) begin
     if (!reset && !done_seen) begin
@@ -221,7 +344,7 @@ soc_top #(.SIMULATION(1'b1)) u_soc_top (
 
 sram_sp #(
     .AW(20),
-    .Init_File(`SRAM_Init_File)
+    .Init_File("none")
 ) base_sram_sp (
     .ram_addr (base_ram_addr),
     .ram_be_n (base_ram_be_n),
@@ -316,6 +439,22 @@ task print_progress;
                  u_soc_top.cpu_wvalid, u_soc_top.cpu_wready,
                  u_soc_top.cpu_bvalid, u_soc_top.cpu_bready,
                  cpu_read_req_count, cpu_write_rsp_count, ram_read_rsp_count);
+        $display("[MATMUL_TB] ram_axi ar=%0d/%0d addr=%08x len=%0d size=%0d r=%0d/%0d data=%08x last=%0d aw=%0d/%0d addr=%08x w=%0d/%0d b=%0d/%0d",
+                 u_soc_top.ram_arvalid, u_soc_top.ram_arready, u_soc_top.ram_araddr,
+                 u_soc_top.ram_arlen, u_soc_top.ram_arsize,
+                 u_soc_top.ram_rvalid, u_soc_top.ram_rready, u_soc_top.ram_rdata,
+                 u_soc_top.ram_rlast,
+                 u_soc_top.ram_awvalid, u_soc_top.ram_awready, u_soc_top.ram_awaddr,
+                 u_soc_top.ram_wvalid, u_soc_top.ram_wready,
+                 u_soc_top.ram_bvalid, u_soc_top.ram_bready);
+        $display("[MATMUL_TB] sram_ext sel=%0d req=%0d we=%0d addr=%08x rdata=%08x ext ce/oe/we=%0d/%0d/%0d addr=%05x data=%08x base ce/oe/we=%0d/%0d/%0d addr=%05x data=%08x",
+                 u_soc_top.u_axi_ram.choose_sram,
+                 u_soc_top.u_axi_ram.soc_sram_cs,
+                 u_soc_top.u_axi_ram.soc_sram_we,
+                 u_soc_top.u_axi_ram.soc_sram_addr,
+                 u_soc_top.u_axi_ram.soc_sram_rdata,
+                 ext_ram_ce_n, ext_ram_oe_n, ext_ram_we_n, ext_ram_addr, ext_ram_data,
+                 base_ram_ce_n, base_ram_oe_n, base_ram_we_n, base_ram_addr, base_ram_data);
         $display("[MATMUL_TB] cpu_bridge ws_valid=%0d inst_req=%0d/%0d inst_addr=%08x inst_ret=%0d data_wr=%0d/%0d data_wr_addr=%08x write_state=%0d write_wait=%0d read_state=%0d b=%0d/%0d",
                  u_soc_top.u_cpu.ws_valid,
                  u_soc_top.u_cpu.inst_rd_req,

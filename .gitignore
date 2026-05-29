@@ -1,2 +1,10 @@
 fpga/project/
 .idea/
+rtl/ip/PLL_2019_2/clk_pll_*
+rtl/ip/PLL_2019_2/clk_pll.dcp
+tools/matmul_testdata/
+sdk/toolchains/loongson-*
+sdk/toolchains/*lib*
+sdk/software/examples/asm/obj
+# sdk/*.mif
+# sdk/*.bin

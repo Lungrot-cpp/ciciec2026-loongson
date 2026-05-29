@@ -10,7 +10,7 @@ unsigned long CORE_CLOCKS_PER_SEC = 33000000L;
 #endif
 
 #ifndef MATMUL_SRC_BASE
-#define MATMUL_SRC_BASE 0xa0400000ul
+#define MATMUL_SRC_BASE 0xbc400000ul
 #endif
 
 #ifndef MATMUL_GROUP_NUM
