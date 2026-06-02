@@ -24,9 +24,8 @@ if {[get_property PROGRESS [get_runs impl_1]] != "100%"} {
 # open_run impl_1
 open_run impl_1
 report_utilization -file project/dsp_utilization.rpt -pb project/dsp_utilization.pb
-
-# report_timing_summary -delay_type min_max -report_unconstrained \
-#     -file lab/lab1.runs/impl_1/timing_summary.rpt
+report_timing_summary -delay_type min_max -report_unconstrained \
+    -file project/Loongson_Soc.runs/impl_1/timing_summary.rpt
  
 close_project
 exit 0
