@@ -10,7 +10,7 @@
 module tb_matmul_flow;
 
 localparam EXTRAM_WORDS = 1048576;
-localparam DONE_LEN = 11;
+localparam DONE_LEN = 12;
 localparam WORDS_PER_SOURCE_GROUP = 32;
 localparam WORDS_PER_RESULT_GROUP = 48;
 localparam UART_LINE_MAX = 80;
@@ -62,6 +62,7 @@ reg [8*256-1:0] input_hex;
 reg [31:0] group_num;
 reg [31:0] timeout_cycles;
 reg [31:0] progress_cycles;
+reg [31:0] verbose_progress;
 reg [31:0] uart_shift [0:DONE_LEN-1];
 reg [7:0] uart_line [0:UART_LINE_MAX-1];
 reg boot_bin_from_plusarg;
@@ -122,7 +123,8 @@ initial begin
     group_num = 32'd50;
     // SIM_FIX: shorter local timeout/progress cadence for 50-group simulation.
     timeout_cycles = 32'd20000000;
-    progress_cycles = 32'd10000;
+    progress_cycles = 32'd100000;
+    verbose_progress = 1'b0;
 
     boot_bin_from_plusarg = $value$plusargs("BOOT_BIN=%s", boot_bin);
     input_hex_from_plusarg = $value$plusargs("INPUT_HEX=%s", input_hex);
@@ -131,6 +133,8 @@ initial begin
     if (!$value$plusargs("TIMEOUT_CYCLES=%d", timeout_cycles)) begin
     end
     if (!$value$plusargs("PROGRESS_CYCLES=%d", progress_cycles)) begin
+    end
+    if (!$value$plusargs("VERBOSE_PROGRESS=%d", verbose_progress)) begin
     end
 
     reset = 1'b1;
@@ -568,7 +572,7 @@ always @(posedge clk) begin
                      timeout_count, u_soc_top.debug_wb_pc);
         end
 
-        if ((progress_cycles != 0) && (timeout_count != 0) &&
+        if ((progress_cycles != 0) && (timeout_count != 0) && (uart_line_len == 0) &&
             ((timeout_count % progress_cycles) == 0)) begin
             print_progress;
         end
@@ -668,6 +672,30 @@ function line_is_matmul_start;
     end
 endfunction
 
+function uart_tail_is_matmul_start;
+    input [7:0] current_data;
+    begin
+        /*
+         * SIM_FIX: Detect MATMUL_START by sliding UART bytes as well as by
+         * newline-delimited lines. Some UART/newlib combinations emit CR/LF or
+         * extra control bytes that can make strict line parsing miss the marker.
+         */
+        uart_tail_is_matmul_start =
+            (uart_shift[1][7:0] == "M") &&
+            (uart_shift[2][7:0] == "A") &&
+            (uart_shift[3][7:0] == "T") &&
+            (uart_shift[4][7:0] == "M") &&
+            (uart_shift[5][7:0] == "U") &&
+            (uart_shift[6][7:0] == "L") &&
+            (uart_shift[7][7:0] == "_") &&
+            (uart_shift[8][7:0] == "S") &&
+            (uart_shift[9][7:0] == "T") &&
+            (uart_shift[10][7:0] == "A") &&
+            (uart_shift[11][7:0] == "R") &&
+            (current_data == "T");
+    end
+endfunction
+
 function line_is_matmul_done;
     input unused;
     begin
@@ -738,11 +766,10 @@ task process_uart_line;
     reg valid_crc;
     begin
         if (line_is_matmul_start(1'b0)) begin
-            if (start_seen) begin
-                $display("[MATMUL_TB] UART ERROR: duplicate MATMUL_START");
+            if (!start_seen) begin
+                start_seen = 1'b1;
+                $display("[MATMUL_TB] UART: MATMUL_START captured at cycles=%0d", timeout_count);
             end
-            start_seen = 1'b1;
-            $display("[MATMUL_TB] UART: MATMUL_START captured at cycles=%0d", timeout_count);
         end else if (line_has_crc_prefix(1'b0)) begin
             parsed_crc = 32'b0;
             valid_crc = 1'b1;
@@ -796,6 +823,11 @@ always @(posedge clk) begin
         end
         uart_shift[DONE_LEN-1] <= {24'b0, uart_data};
 
+        if (!start_seen && uart_tail_is_matmul_start(uart_data)) begin
+            start_seen <= 1'b1;
+            $display("[MATMUL_TB] UART: MATMUL_START captured by byte stream at cycles=%0d", timeout_count);
+        end
+
         if (uart_data == 8'h0a) begin
             process_uart_line;
             uart_line_len <= 0;
@@ -848,79 +880,83 @@ endtask
 task print_progress;
     begin
         update_phase_text;
-        $display("[MATMUL_TB] progress cycles=%0d phase=%0s pc=%08x inst=%08x same_pc_cycles=%0d uart_bytes=%0d",
+        $display("[MATMUL_TB] progress cycles=%0d phase=%0s pc=%08x inst=%08x same_pc_cycles=%0d uart_bytes=%0d start=%0d crc=%0d matmul_busy/done/err=%0d/%0d/%0d",
                  timeout_count, phase_text, u_soc_top.debug_wb_pc,
-                 u_soc_top.debug_wb_inst, same_pc_cycles, uart_count);
-        $display("[MATMUL_TB] bus cpu_ar=%0d/%0d addr=%08x cpu_aw=%0d/%0d addr=%08x cpu_w=%0d/%0d cpu_b=%0d/%0d cpu_reads=%0d cpu_write_rsps=%0d ram_r_rsps=%0d",
-                 u_soc_top.cpu_arvalid, u_soc_top.cpu_arready, u_soc_top.cpu_araddr,
-                 u_soc_top.cpu_awvalid, u_soc_top.cpu_awready, u_soc_top.cpu_awaddr,
-                 u_soc_top.cpu_wvalid, u_soc_top.cpu_wready,
-                 u_soc_top.cpu_bvalid, u_soc_top.cpu_bready,
-                 cpu_read_req_count, cpu_write_rsp_count, ram_read_rsp_count);
-        $display("[MATMUL_TB] ram_axi ar=%0d/%0d addr=%08x len=%0d size=%0d r=%0d/%0d data=%08x last=%0d aw=%0d/%0d addr=%08x w=%0d/%0d b=%0d/%0d",
-                 u_soc_top.ram_arvalid, u_soc_top.ram_arready, u_soc_top.ram_araddr,
-                 u_soc_top.ram_arlen, u_soc_top.ram_arsize,
-                 u_soc_top.ram_rvalid, u_soc_top.ram_rready, u_soc_top.ram_rdata,
-                 u_soc_top.ram_rlast,
-                 u_soc_top.ram_awvalid, u_soc_top.ram_awready, u_soc_top.ram_awaddr,
-                 u_soc_top.ram_wvalid, u_soc_top.ram_wready,
-                 u_soc_top.ram_bvalid, u_soc_top.ram_bready);
-        $display("[MATMUL_TB] sram_ext sel=%0d req=%0d we=%0d addr=%08x rdata=%08x ext ce/oe/we=%0d/%0d/%0d addr=%05x data=%08x base ce/oe/we=%0d/%0d/%0d addr=%05x data=%08x",
-                 u_soc_top.u_axi_ram.choose_sram,
-                 u_soc_top.u_axi_ram.soc_sram_cs,
-                 u_soc_top.u_axi_ram.soc_sram_we,
-                 u_soc_top.u_axi_ram.soc_sram_addr,
-                 u_soc_top.u_axi_ram.soc_sram_rdata,
-                 ext_ram_ce_n, ext_ram_oe_n, ext_ram_we_n, ext_ram_addr, ext_ram_data,
-                 base_ram_ce_n, base_ram_oe_n, base_ram_we_n, base_ram_addr, base_ram_data);
-        $display("[MATMUL_TB] cpu_bridge ws_valid=%0d inst_req=%0d/%0d inst_addr=%08x inst_ret=%0d data_wr=%0d/%0d data_wr_addr=%08x write_state=%0d write_wait=%0d read_state=%0d b=%0d/%0d",
-                 u_soc_top.u_cpu.ws_valid,
-                 u_soc_top.u_cpu.inst_rd_req,
-                 u_soc_top.u_cpu.inst_rd_rdy,
-                 u_soc_top.u_cpu.inst_rd_addr,
-                 u_soc_top.u_cpu.inst_ret_valid,
-                 u_soc_top.u_cpu.data_wr_req,
-                 u_soc_top.u_cpu.data_wr_rdy,
-                 u_soc_top.u_cpu.data_wr_addr,
-                 u_soc_top.u_cpu.axi_bridge.write_requst_state,
-                 u_soc_top.u_cpu.axi_bridge.write_wait_enable,
-                 u_soc_top.u_cpu.axi_bridge.read_requst_state,
-                 u_soc_top.u_cpu.bvalid,
-                 u_soc_top.u_cpu.bready);
-        $display("[MATMUL_TB] uart_axi aw=%0d/%0d addr=%08x w=%0d/%0d strb=%x data=%08x b=%0d/%0d sel_wr=%0d apb_psel=%0d penable=%0d pwrite=%0d paddr=%02x",
-                 u_soc_top.u_axi_uart_controller.axi_s_awvalid,
-                 u_soc_top.u_axi_uart_controller.axi_s_awready,
-                 u_soc_top.u_axi_uart_controller.axi_s_awaddr,
-                 u_soc_top.u_axi_uart_controller.axi_s_wvalid,
-                 u_soc_top.u_axi_uart_controller.axi_s_wready,
-                 u_soc_top.u_axi_uart_controller.axi_s_wstrb,
-                 u_soc_top.u_axi_uart_controller.axi_s_wdata,
-                 u_soc_top.u_axi_uart_controller.axi_s_bvalid,
-                 u_soc_top.u_axi_uart_controller.axi_s_bready,
-                 u_soc_top.u_axi_uart_controller.AA_axi2apb_bridge_cpu.axi_s_sel_wr,
-                 u_soc_top.u_axi_uart_controller.uart0.PSEL,
-                 u_soc_top.u_axi_uart_controller.uart0.PENABLE,
-                 u_soc_top.u_axi_uart_controller.uart0.PWRITE,
-                 u_soc_top.u_axi_uart_controller.uart0.PADDR);
-        $display("[MATMUL_TB] matmul busy=%0d done=%0d error=%0d access_seen=%0d write_rsps=%0d read_rsps=%0d axi7_aw=%0d/%0d addr=%08x axi7_w=%0d/%0d axi7_b=%0d/%0d axi7_ar=%0d/%0d addr=%08x axi7_r=%0d/%0d",
+                 u_soc_top.debug_wb_inst, same_pc_cycles, uart_count,
+                 start_seen, crc_seen,
                  u_soc_top.u_matmul_axi_slave.busy,
                  u_soc_top.u_matmul_axi_slave.done,
-                 u_soc_top.u_matmul_axi_slave.error,
-                 matmul_access_seen,
-                 matmul_write_rsp_count,
-                 matmul_read_rsp_count,
-                 u_soc_top.axiOut_7_awvalid,
-                 u_soc_top.axiOut_7_awready,
-                 u_soc_top.axiOut_7_awaddr,
-                 u_soc_top.axiOut_7_wvalid,
-                 u_soc_top.axiOut_7_wready,
-                 u_soc_top.axiOut_7_bvalid,
-                 u_soc_top.axiOut_7_bready,
-                 u_soc_top.axiOut_7_arvalid,
-                 u_soc_top.axiOut_7_arready,
-                 u_soc_top.axiOut_7_araddr,
-                 u_soc_top.axiOut_7_rvalid,
-                 u_soc_top.axiOut_7_rready);
+                 u_soc_top.u_matmul_axi_slave.error);
+
+        if (verbose_progress) begin
+            $display("[MATMUL_TB] bus cpu_ar=%0d/%0d addr=%08x cpu_aw=%0d/%0d addr=%08x cpu_w=%0d/%0d cpu_b=%0d/%0d cpu_reads=%0d cpu_write_rsps=%0d ram_r_rsps=%0d",
+                     u_soc_top.cpu_arvalid, u_soc_top.cpu_arready, u_soc_top.cpu_araddr,
+                     u_soc_top.cpu_awvalid, u_soc_top.cpu_awready, u_soc_top.cpu_awaddr,
+                     u_soc_top.cpu_wvalid, u_soc_top.cpu_wready,
+                     u_soc_top.cpu_bvalid, u_soc_top.cpu_bready,
+                     cpu_read_req_count, cpu_write_rsp_count, ram_read_rsp_count);
+            $display("[MATMUL_TB] ram_axi ar=%0d/%0d addr=%08x len=%0d size=%0d r=%0d/%0d data=%08x last=%0d aw=%0d/%0d addr=%08x w=%0d/%0d b=%0d/%0d",
+                     u_soc_top.ram_arvalid, u_soc_top.ram_arready, u_soc_top.ram_araddr,
+                     u_soc_top.ram_arlen, u_soc_top.ram_arsize,
+                     u_soc_top.ram_rvalid, u_soc_top.ram_rready, u_soc_top.ram_rdata,
+                     u_soc_top.ram_rlast,
+                     u_soc_top.ram_awvalid, u_soc_top.ram_awready, u_soc_top.ram_awaddr,
+                     u_soc_top.ram_wvalid, u_soc_top.ram_wready,
+                     u_soc_top.ram_bvalid, u_soc_top.ram_bready);
+            $display("[MATMUL_TB] sram_ext sel=%0d req=%0d we=%0d addr=%08x rdata=%08x ext ce/oe/we=%0d/%0d/%0d addr=%05x data=%08x base ce/oe/we=%0d/%0d/%0d addr=%05x data=%08x",
+                     u_soc_top.u_axi_ram.choose_sram,
+                     u_soc_top.u_axi_ram.soc_sram_cs,
+                     u_soc_top.u_axi_ram.soc_sram_we,
+                     u_soc_top.u_axi_ram.soc_sram_addr,
+                     u_soc_top.u_axi_ram.soc_sram_rdata,
+                     ext_ram_ce_n, ext_ram_oe_n, ext_ram_we_n, ext_ram_addr, ext_ram_data,
+                     base_ram_ce_n, base_ram_oe_n, base_ram_we_n, base_ram_addr, base_ram_data);
+            $display("[MATMUL_TB] cpu_bridge ws_valid=%0d inst_req=%0d/%0d inst_addr=%08x inst_ret=%0d data_wr=%0d/%0d data_wr_addr=%08x write_state=%0d write_wait=%0d read_state=%0d b=%0d/%0d",
+                     u_soc_top.u_cpu.ws_valid,
+                     u_soc_top.u_cpu.inst_rd_req,
+                     u_soc_top.u_cpu.inst_rd_rdy,
+                     u_soc_top.u_cpu.inst_rd_addr,
+                     u_soc_top.u_cpu.inst_ret_valid,
+                     u_soc_top.u_cpu.data_wr_req,
+                     u_soc_top.u_cpu.data_wr_rdy,
+                     u_soc_top.u_cpu.data_wr_addr,
+                     u_soc_top.u_cpu.axi_bridge.write_requst_state,
+                     u_soc_top.u_cpu.axi_bridge.write_wait_enable,
+                     u_soc_top.u_cpu.axi_bridge.read_requst_state,
+                     u_soc_top.u_cpu.bvalid,
+                     u_soc_top.u_cpu.bready);
+            $display("[MATMUL_TB] uart_axi aw=%0d/%0d addr=%08x w=%0d/%0d strb=%x data=%08x b=%0d/%0d sel_wr=%0d apb_psel=%0d penable=%0d pwrite=%0d paddr=%02x",
+                     u_soc_top.u_axi_uart_controller.axi_s_awvalid,
+                     u_soc_top.u_axi_uart_controller.axi_s_awready,
+                     u_soc_top.u_axi_uart_controller.axi_s_awaddr,
+                     u_soc_top.u_axi_uart_controller.axi_s_wvalid,
+                     u_soc_top.u_axi_uart_controller.axi_s_wready,
+                     u_soc_top.u_axi_uart_controller.axi_s_wstrb,
+                     u_soc_top.u_axi_uart_controller.axi_s_wdata,
+                     u_soc_top.u_axi_uart_controller.axi_s_bvalid,
+                     u_soc_top.u_axi_uart_controller.axi_s_bready,
+                     u_soc_top.u_axi_uart_controller.AA_axi2apb_bridge_cpu.axi_s_sel_wr,
+                     u_soc_top.u_axi_uart_controller.uart0.PSEL,
+                     u_soc_top.u_axi_uart_controller.uart0.PENABLE,
+                     u_soc_top.u_axi_uart_controller.uart0.PWRITE,
+                     u_soc_top.u_axi_uart_controller.uart0.PADDR);
+            $display("[MATMUL_TB] matmul access_seen=%0d write_rsps=%0d read_rsps=%0d axi7_aw=%0d/%0d addr=%08x axi7_w=%0d/%0d axi7_b=%0d/%0d axi7_ar=%0d/%0d addr=%08x axi7_r=%0d/%0d",
+                     matmul_access_seen,
+                     matmul_write_rsp_count,
+                     matmul_read_rsp_count,
+                     u_soc_top.axiOut_7_awvalid,
+                     u_soc_top.axiOut_7_awready,
+                     u_soc_top.axiOut_7_awaddr,
+                     u_soc_top.axiOut_7_wvalid,
+                     u_soc_top.axiOut_7_wready,
+                     u_soc_top.axiOut_7_bvalid,
+                     u_soc_top.axiOut_7_bready,
+                     u_soc_top.axiOut_7_arvalid,
+                     u_soc_top.axiOut_7_arready,
+                     u_soc_top.axiOut_7_araddr,
+                     u_soc_top.axiOut_7_rvalid,
+                     u_soc_top.axiOut_7_rready);
+        end
     end
 endtask
 
