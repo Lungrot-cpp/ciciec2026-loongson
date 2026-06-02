@@ -17,10 +17,14 @@ localparam UART_LINE_MAX = 80;
 localparam PC_CALL_MAIN        = 32'h1c0001bc;
 localparam PC_MAIN_ENTRY       = 32'h1c000240;
 localparam PC_MATMUL_INIT      = 32'h1c000274;
-localparam PC_MATMUL_LOAD_LOOP = 32'h1c0002f0;
-localparam PC_MATMUL_WAIT      = 32'h1c00045c;
-localparam PC_MATMUL_STORE     = 32'h1c000480;
-localparam PC_DONE_PRINTF      = 32'h1c0004a8;
+localparam PC_START_PRINTF     = 32'h1c0002a8;
+localparam PC_MATMUL_LOAD_LOOP = 32'h1c000314;
+localparam PC_MATMUL_WAIT      = 32'h1c000488;
+localparam PC_MATMUL_STORE     = 32'h1c00049c;
+localparam PC_CRC32_RESULTS    = 32'h1c0004f8;
+localparam PC_PRINT_CRC32      = 32'h1c0007bc;
+localparam PC_PRINT_DONE       = 32'h1c0007e0;
+localparam PC_MAIN_RETURN      = 32'h1c0007f4;
 
 reg reset;
 reg clk;
@@ -60,6 +64,8 @@ reg [31:0] timeout_cycles;
 reg [31:0] progress_cycles;
 reg [31:0] uart_shift [0:DONE_LEN-1];
 reg [7:0] uart_line [0:UART_LINE_MAX-1];
+reg boot_bin_from_plusarg;
+reg input_hex_from_plusarg;
 reg done_seen;
 reg start_seen;
 reg crc_seen;
@@ -109,7 +115,7 @@ initial begin
 end
 
 initial begin
-    // SIM_FIX: defaults target command-line xsim from the repository root; plusargs can override for Vivado project runs.
+    // SIM_FIX: default names are relative; resolve_input_files tries common xsim/Vivado working directories.
     boot_bin = "sdk/user-sample.bin";
     input_hex = "tools/matmul_testdata/matmul_source_ab.hex";
     // SIM_FIX: keep local matrix-flow simulation short; use +GROUPS=5000 for full evaluation.
@@ -118,10 +124,8 @@ initial begin
     timeout_cycles = 32'd20000000;
     progress_cycles = 32'd10000;
 
-    if (!$value$plusargs("BOOT_BIN=%s", boot_bin)) begin
-    end
-    if (!$value$plusargs("INPUT_HEX=%s", input_hex)) begin
-    end
+    boot_bin_from_plusarg = $value$plusargs("BOOT_BIN=%s", boot_bin);
+    input_hex_from_plusarg = $value$plusargs("INPUT_HEX=%s", input_hex);
     if (!$value$plusargs("GROUPS=%d", group_num)) begin
     end
     if (!$value$plusargs("TIMEOUT_CYCLES=%d", timeout_cycles)) begin
@@ -171,8 +175,7 @@ initial begin
     end
 
     $display("[MATMUL_TB] required files:");
-    check_required_file("BaseRAM program", boot_bin);
-    check_required_file("ExtRAM A/B input", input_hex);
+    resolve_input_files;
     $display("[MATMUL_TB] groups=%0d timeout_cycles=%0d progress_cycles=%0d",
              group_num, timeout_cycles, progress_cycles);
     $display("[MATMUL_TB] layout: input words [0:%0d], result words [%0d:%0d]",
@@ -211,6 +214,129 @@ task check_required_file;
             $display("[MATMUL_TB] FILE OK: %0s: %0s", label, path);
             $fclose(file_fd);
         end
+    end
+endtask
+
+task try_file;
+    input [8*256-1:0] path;
+    output ok;
+    begin
+        file_fd = $fopen(path, "r");
+        ok = (file_fd != 0);
+        if (ok) begin
+            $fclose(file_fd);
+        end
+    end
+endtask
+
+task try_boot_candidate;
+    input [8*256-1:0] candidate;
+    inout found;
+    reg ok;
+    begin
+        if (!found) begin
+            try_file(candidate, ok);
+            if (ok) begin
+                boot_bin = candidate;
+                found = 1'b1;
+            end
+        end
+    end
+endtask
+
+task try_input_candidate;
+    input [8*256-1:0] candidate;
+    inout found;
+    reg ok;
+    begin
+        if (!found) begin
+            try_file(candidate, ok);
+            if (ok) begin
+                input_hex = candidate;
+                found = 1'b1;
+            end
+        end
+    end
+endtask
+
+task resolve_boot_bin;
+    reg found;
+    reg ok;
+    begin
+        found = 1'b0;
+
+        if (boot_bin_from_plusarg) begin
+            try_file(boot_bin, ok);
+            if (!ok) begin
+                $display("[MATMUL_TB] FILE ERROR: +BOOT_BIN path not found: %0s", boot_bin);
+                $finish;
+            end
+            found = 1'b1;
+        end else begin
+            /*
+             * SIM_FIX: keep paths relative and portable. xsim may run from the
+             * repository root, sim/, fpga/project/, or Vivado's behav/xsim dir.
+             */
+            try_boot_candidate("sdk/user-sample.bin", found);
+            try_boot_candidate("../sdk/user-sample.bin", found);
+            try_boot_candidate("../../sdk/user-sample.bin", found);
+            try_boot_candidate("../../../sdk/user-sample.bin", found);
+            try_boot_candidate("../../../../sdk/user-sample.bin", found);
+            try_boot_candidate("../../../../../sdk/user-sample.bin", found);
+            try_boot_candidate("../../../../../../sdk/user-sample.bin", found);
+            try_boot_candidate("ciciec2026_loongson_regional/sdk/user-sample.bin", found);
+        end
+
+        if (!found) begin
+            $display("[MATMUL_TB] FILE ERROR: missing BaseRAM program. Tried relative sdk/user-sample.bin paths.");
+            $finish;
+        end
+
+        $display("[MATMUL_TB] FILE OK: BaseRAM program: %0s", boot_bin);
+    end
+endtask
+
+task resolve_input_hex;
+    reg found;
+    reg ok;
+    begin
+        found = 1'b0;
+
+        if (input_hex_from_plusarg) begin
+            try_file(input_hex, ok);
+            if (!ok) begin
+                $display("[MATMUL_TB] FILE ERROR: +INPUT_HEX path not found: %0s", input_hex);
+                $finish;
+            end
+            found = 1'b1;
+        end else begin
+            /*
+             * SIM_FIX: keep paths relative and portable. xsim may run from the
+             * repository root, sim/, fpga/project/, or Vivado's behav/xsim dir.
+             */
+            try_input_candidate("tools/matmul_testdata/matmul_source_ab.hex", found);
+            try_input_candidate("../tools/matmul_testdata/matmul_source_ab.hex", found);
+            try_input_candidate("../../tools/matmul_testdata/matmul_source_ab.hex", found);
+            try_input_candidate("../../../tools/matmul_testdata/matmul_source_ab.hex", found);
+            try_input_candidate("../../../../tools/matmul_testdata/matmul_source_ab.hex", found);
+            try_input_candidate("../../../../../tools/matmul_testdata/matmul_source_ab.hex", found);
+            try_input_candidate("../../../../../../tools/matmul_testdata/matmul_source_ab.hex", found);
+            try_input_candidate("ciciec2026_loongson_regional/tools/matmul_testdata/matmul_source_ab.hex", found);
+        end
+
+        if (!found) begin
+            $display("[MATMUL_TB] FILE ERROR: missing ExtRAM A/B input. Tried relative tools/matmul_testdata paths.");
+            $finish;
+        end
+
+        $display("[MATMUL_TB] FILE OK: ExtRAM A/B input: %0s", input_hex);
+    end
+endtask
+
+task resolve_input_files;
+    begin
+        resolve_boot_bin;
+        resolve_input_hex;
     end
 endtask
 
@@ -435,10 +561,10 @@ always @(posedge clk) begin
             $display("[MATMUL_TB] stage: entered main at cycles=%0d pc=%08x inst=%08x",
                      timeout_count, u_soc_top.debug_wb_pc, u_soc_top.debug_wb_inst);
         end
-        if (!done_printf_seen && (u_soc_top.debug_wb_pc >= PC_DONE_PRINTF) &&
-            (u_soc_top.debug_wb_pc < 32'h1c000780)) begin
+        if (!done_printf_seen && (u_soc_top.debug_wb_pc >= PC_PRINT_CRC32) &&
+            (u_soc_top.debug_wb_pc < PC_MAIN_RETURN)) begin
             done_printf_seen <= 1'b1;
-            $display("[MATMUL_TB] stage: software reached MATMUL_DONE printf path at cycles=%0d pc=%08x",
+            $display("[MATMUL_TB] stage: software reached CRC/DONE print path at cycles=%0d pc=%08x",
                      timeout_count, u_soc_top.debug_wb_pc);
         end
 
@@ -655,6 +781,7 @@ task process_uart_line;
                 $display("[MATMUL_TB] UART ERROR: MATMUL_DONE appeared before MATMUL_CRC32");
             end
             done_seen = 1'b1;
+            $display("[MATMUL_TB] UART: MATMUL_DONE captured; checking result and finishing simulation");
             check_result;
         end
     end
@@ -696,18 +823,24 @@ task update_phase_text;
             phase_text = "BOOT";
         end else if (u_soc_top.debug_wb_pc < PC_MATMUL_INIT) begin
             phase_text = "MAIN_PROLOGUE";
-        end else if (u_soc_top.debug_wb_pc < PC_MATMUL_LOAD_LOOP) begin
+        end else if (u_soc_top.debug_wb_pc < PC_START_PRINTF) begin
             phase_text = "MATMUL_REG_INIT";
+        end else if (u_soc_top.debug_wb_pc < PC_MATMUL_LOAD_LOOP) begin
+            phase_text = "PRINT_START";
         end else if (u_soc_top.debug_wb_pc < PC_MATMUL_WAIT) begin
             phase_text = "LOAD_A_B_START_HW";
         end else if (u_soc_top.debug_wb_pc < PC_MATMUL_STORE) begin
             phase_text = "POLL_MATMUL_DONE";
-        end else if (u_soc_top.debug_wb_pc < PC_DONE_PRINTF) begin
+        end else if (u_soc_top.debug_wb_pc < PC_CRC32_RESULTS) begin
             phase_text = "STORE_RESULTS";
-        end else if (u_soc_top.debug_wb_pc < 32'h1c000780) begin
+        end else if (u_soc_top.debug_wb_pc < PC_PRINT_CRC32) begin
+            phase_text = "CRC32_RESULTS";
+        end else if (u_soc_top.debug_wb_pc < PC_PRINT_DONE) begin
+            phase_text = "PRINT_CRC32";
+        end else if (u_soc_top.debug_wb_pc < PC_MAIN_RETURN) begin
             phase_text = "PRINT_DONE";
         end else begin
-            phase_text = "LIB_OR_TRAP";
+            phase_text = "RETURN_OR_LIB";
         end
     end
 endtask
