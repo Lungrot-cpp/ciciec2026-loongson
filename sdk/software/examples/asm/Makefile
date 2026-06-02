@@ -1,7 +1,9 @@
 TARGET = user-sample
 
 CFLAGS += -O3 -g
-# SIM_FIX: keep the default local simulation aligned with sim/matmul_flow_tb.v; override to 5000 for full evaluation.
+# Default local simulation is 50 groups. For full 5k-group evaluation, build with:
+#   make MATMUL_GROUP_NUM=5000
+# The simulation +GROUPS value must match this compile-time value.
 MATMUL_GROUP_NUM ?= 50
 CFLAGS += -DMATMUL_GROUP_NUM=$(MATMUL_GROUP_NUM)
 

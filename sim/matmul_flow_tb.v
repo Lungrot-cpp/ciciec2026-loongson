@@ -13,6 +13,8 @@ localparam EXTRAM_WORDS = 1048576;
 localparam DONE_LEN = 12;
 localparam WORDS_PER_SOURCE_GROUP = 32;
 localparam WORDS_PER_RESULT_GROUP = 48;
+localparam DEFAULT_GROUPS = 32'd50;
+localparam FULL_EVAL_GROUPS = 32'd5000;
 localparam UART_LINE_MAX = 80;
 localparam PC_CALL_MAIN        = 32'h1c0001bc;
 localparam PC_MAIN_ENTRY       = 32'h1c000240;
@@ -119,9 +121,11 @@ initial begin
     // SIM_FIX: default names are relative; resolve_input_files tries common xsim/Vivado working directories.
     boot_bin = "sdk/user-sample.bin";
     input_hex = "tools/matmul_testdata/matmul_source_ab.hex";
-    // SIM_FIX: keep local matrix-flow simulation short; use +GROUPS=5000 for full evaluation.
-    group_num = 32'd50;
-    // SIM_FIX: shorter local timeout/progress cadence for 50-group simulation.
+    // Default local simulation is short. For full evaluation:
+    //   1. Rebuild software with MATMUL_GROUP_NUM=5000.
+    //   2. Run simulation with +GROUPS=5000.
+    // Keep software MATMUL_GROUP_NUM and testbench +GROUPS identical.
+    group_num = DEFAULT_GROUPS;
     timeout_cycles = 32'd20000000;
     progress_cycles = 32'd100000;
     verbose_progress = 1'b0;
@@ -182,6 +186,10 @@ initial begin
     resolve_input_files;
     $display("[MATMUL_TB] groups=%0d timeout_cycles=%0d progress_cycles=%0d",
              group_num, timeout_cycles, progress_cycles);
+    $display("[MATMUL_TB] switch groups: default=%0d; full evaluation uses +GROUPS=%0d with software built as MATMUL_GROUP_NUM=%0d",
+             DEFAULT_GROUPS, FULL_EVAL_GROUPS, FULL_EVAL_GROUPS);
+    $display("[MATMUL_TB] example: make MATMUL_GROUP_NUM=%0d, then run xsim with +GROUPS=%0d +TIMEOUT_CYCLES=100000000 +PROGRESS_CYCLES=1000000",
+             FULL_EVAL_GROUPS, FULL_EVAL_GROUPS);
     $display("[MATMUL_TB] layout: input words [0:%0d], result words [%0d:%0d]",
              source_words - 1, result_base_word, result_end_word - 1);
 
