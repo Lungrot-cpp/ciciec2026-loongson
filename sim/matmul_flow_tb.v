@@ -11,6 +11,9 @@ module tb_matmul_flow;
 
 localparam EXTRAM_WORDS = 1048576;
 localparam DONE_LEN = 11;
+localparam WORDS_PER_SOURCE_GROUP = 32;
+localparam WORDS_PER_RESULT_GROUP = 48;
+localparam UART_LINE_MAX = 80;
 localparam PC_CALL_MAIN        = 32'h1c0001bc;
 localparam PC_MAIN_ENTRY       = 32'h1c000240;
 localparam PC_MATMUL_INIT      = 32'h1c000274;
@@ -52,17 +55,27 @@ wire [31:0] ext_ram_data;
 reg [31:0] expected_mem [0:EXTRAM_WORDS-1];
 reg [8*256-1:0] boot_bin;
 reg [8*256-1:0] input_hex;
-reg [8*256-1:0] expected_hex;
 reg [31:0] group_num;
 reg [31:0] timeout_cycles;
 reg [31:0] progress_cycles;
 reg [31:0] uart_shift [0:DONE_LEN-1];
+reg [7:0] uart_line [0:UART_LINE_MAX-1];
 reg done_seen;
+reg start_seen;
+reg crc_seen;
+reg crc_match;
+reg [31:0] expected_crc32;
+reg [31:0] reported_crc32;
 integer i;
 integer err_count;
 integer check_words;
+integer source_words;
+integer result_base_word;
+integer result_words;
+integer result_end_word;
 integer timeout_count;
 integer uart_count;
+integer uart_line_len;
 integer file_fd;
 integer boot_word_count;
 integer boot_byte_count;
@@ -76,6 +89,13 @@ integer matmul_read_rsp_count;
 integer ram_read_rsp_count;
 integer cpu_read_req_count;
 integer cpu_write_rsp_count;
+integer group_index;
+integer row_index;
+integer col_index;
+integer k_index;
+integer c_index;
+reg [65:0] c_acc;
+reg [63:0] c_product;
 reg [31:0] last_debug_pc;
 reg [31:0] same_pc_cycles;
 reg main_seen;
@@ -89,18 +109,18 @@ initial begin
 end
 
 initial begin
-    boot_bin = "../../../../../../sdk/user-sample.bin";
-    input_hex = "../../../../../../tools/matmul_testdata/extram_input_4mb.hex";
-    expected_hex = "../../../../../../tools/matmul_testdata/extram_expected_4mb.hex";
-    group_num = 32'd10;
-    timeout_cycles = 32'd5000000;
-    progress_cycles = 32'd500000;
+    // SIM_FIX: defaults target command-line xsim from the repository root; plusargs can override for Vivado project runs.
+    boot_bin = "sdk/user-sample.bin";
+    input_hex = "tools/matmul_testdata/matmul_source_ab.hex";
+    // SIM_FIX: keep local matrix-flow simulation short; use +GROUPS=5000 for full evaluation.
+    group_num = 32'd50;
+    // SIM_FIX: shorter local timeout/progress cadence for 50-group simulation.
+    timeout_cycles = 32'd20000000;
+    progress_cycles = 32'd10000;
 
     if (!$value$plusargs("BOOT_BIN=%s", boot_bin)) begin
     end
     if (!$value$plusargs("INPUT_HEX=%s", input_hex)) begin
-    end
-    if (!$value$plusargs("EXPECTED_HEX=%s", expected_hex)) begin
     end
     if (!$value$plusargs("GROUPS=%d", group_num)) begin
     end
@@ -113,8 +133,14 @@ initial begin
     touch_btn = 4'h0;
     dip_sw = 32'h0000_abcd;
     done_seen = 1'b0;
+    start_seen = 1'b0;
+    crc_seen = 1'b0;
+    crc_match = 1'b0;
+    expected_crc32 = 32'b0;
+    reported_crc32 = 32'b0;
     timeout_count = 0;
     uart_count = 0;
+    uart_line_len = 0;
     matmul_write_rsp_count = 0;
     matmul_read_rsp_count = 0;
     ram_read_rsp_count = 0;
@@ -129,19 +155,36 @@ initial begin
     for (i = 0; i < DONE_LEN; i = i + 1) begin
         uart_shift[i] = 32'b0;
     end
+    for (i = 0; i < UART_LINE_MAX; i = i + 1) begin
+        uart_line[i] = 8'b0;
+    end
+
+    source_words = group_num * WORDS_PER_SOURCE_GROUP;
+    result_base_word = source_words;
+    result_words = group_num * WORDS_PER_RESULT_GROUP;
+    result_end_word = result_base_word + result_words;
+
+    if (result_end_word > EXTRAM_WORDS) begin
+        $display("[MATMUL_TB] CONFIG ERROR: groups=%0d needs %0d words, ExtRAM only has %0d words",
+                 group_num, result_end_word, EXTRAM_WORDS);
+        $finish;
+    end
 
     $display("[MATMUL_TB] required files:");
     check_required_file("BaseRAM program", boot_bin);
-    check_required_file("ExtRAM input", input_hex);
-    check_required_file("expected image", expected_hex);
+    check_required_file("ExtRAM A/B input", input_hex);
     $display("[MATMUL_TB] groups=%0d timeout_cycles=%0d progress_cycles=%0d",
              group_num, timeout_cycles, progress_cycles);
+    $display("[MATMUL_TB] layout: input words [0:%0d], result words [%0d:%0d]",
+             source_words - 1, result_base_word, result_end_word - 1);
 
     load_boot_program;
-    $display("[MATMUL_TB] loading ExtRAM input into ext_sram_sp.BRAM");
-    $readmemh(input_hex, ext_sram_sp.BRAM, 0, (group_num * 80) - 1);
-    $display("[MATMUL_TB] loading expected image into expected_mem");
-    $readmemh(expected_hex, expected_mem, 0, (group_num * 80) - 1);
+    clear_ext_and_expected;
+    $display("[MATMUL_TB] loading ExtRAM A/B input into ext_sram_sp.BRAM");
+    $readmemh(input_hex, ext_sram_sp.BRAM, 0, source_words - 1);
+    clear_result_region_after_input_load;
+    build_expected_from_input;
+    calc_expected_crc32;
     check_preload_samples;
 
     #2000;
@@ -224,31 +267,137 @@ task load_boot_program;
     end
 endtask
 
+task clear_ext_and_expected;
+    begin
+        for (i = 0; i < EXTRAM_WORDS; i = i + 1) begin
+            ext_sram_sp.BRAM[i] = 32'b0;
+            expected_mem[i] = 32'b0;
+        end
+    end
+endtask
+
+task clear_result_region_after_input_load;
+    begin
+        /*
+         * SIM_FIX: Vivado xsim can still leave later lines from a short A/B hex
+         * file in the hierarchical BRAM after $readmemh(..., start, finish).
+         * The matrix task requires the result region to start as zero-filled.
+         */
+        for (i = result_base_word; i < result_end_word; i = i + 1) begin
+            ext_sram_sp.BRAM[i] = 32'b0;
+        end
+    end
+endtask
+
+task build_expected_from_input;
+    begin
+        for (i = 0; i < source_words; i = i + 1) begin
+            expected_mem[i] = ext_sram_sp.BRAM[i];
+        end
+
+        for (group_index = 0; group_index < group_num; group_index = group_index + 1) begin
+            for (row_index = 0; row_index < 4; row_index = row_index + 1) begin
+                for (col_index = 0; col_index < 4; col_index = col_index + 1) begin
+                    c_acc = 66'b0;
+                    for (k_index = 0; k_index < 4; k_index = k_index + 1) begin
+                        c_product =
+                            {32'b0, ext_sram_sp.BRAM[group_index * WORDS_PER_SOURCE_GROUP + row_index * 4 + k_index]} *
+                            {32'b0, ext_sram_sp.BRAM[group_index * WORDS_PER_SOURCE_GROUP + 16 + k_index * 4 + col_index]};
+                        c_acc = c_acc + {2'b0, c_product};
+                    end
+
+                    c_index = result_base_word +
+                              group_index * WORDS_PER_RESULT_GROUP +
+                              (row_index * 4 + col_index) * 3;
+                    expected_mem[c_index + 0] = c_acc[31:0];
+                    expected_mem[c_index + 1] = c_acc[63:32];
+                    expected_mem[c_index + 2] = {30'b0, c_acc[65:64]};
+                end
+            end
+        end
+
+        $display("[MATMUL_TB] expected result image built from fixed A/B input");
+    end
+endtask
+
+function [31:0] crc32_update_byte;
+    input [31:0] crc;
+    input [7:0] data;
+    integer bit_index;
+    reg [31:0] next_crc;
+    begin
+        next_crc = crc ^ {24'b0, data};
+        for (bit_index = 0; bit_index < 8; bit_index = bit_index + 1) begin
+            if (next_crc[0]) begin
+                next_crc = (next_crc >> 1) ^ 32'hedb88320;
+            end else begin
+                next_crc = next_crc >> 1;
+            end
+        end
+        crc32_update_byte = next_crc;
+    end
+endfunction
+
+function [31:0] crc32_update_word_le;
+    input [31:0] crc;
+    input [31:0] data;
+    reg [31:0] next_crc;
+    begin
+        next_crc = crc32_update_byte(crc, data[7:0]);
+        next_crc = crc32_update_byte(next_crc, data[15:8]);
+        next_crc = crc32_update_byte(next_crc, data[23:16]);
+        next_crc = crc32_update_byte(next_crc, data[31:24]);
+        crc32_update_word_le = next_crc;
+    end
+endfunction
+
+task calc_expected_crc32;
+    reg [31:0] crc;
+    reg [31:0] word;
+    begin
+        crc = 32'hffffffff;
+        for (i = 0; i < result_words; i = i + 1) begin
+            word = expected_mem[result_base_word + i];
+            if ((i % 3) == 2) begin
+                word = word & 32'h00000003;
+            end
+            crc = crc32_update_word_le(crc, word);
+        end
+        expected_crc32 = ~crc;
+        $display("[MATMUL_TB] expected CRC32=%08x over %0d result bytes",
+                 expected_crc32, result_words * 4);
+    end
+endtask
+
 task check_preload_samples;
     begin
         preload_unknown_count = 0;
-        check_words = group_num * 80;
-        if (check_words > EXTRAM_WORDS) begin
-            check_words = EXTRAM_WORDS;
-        end
-        for (i = 0; i < check_words; i = i + 1) begin
+        for (i = 0; i < source_words; i = i + 1) begin
             if (has_unknown32(ext_sram_sp.BRAM[i]) || has_unknown32(expected_mem[i])) begin
                 preload_unknown_count = preload_unknown_count + 1;
             end
         end
+        for (i = result_base_word; i < result_end_word; i = i + 1) begin
+            if (has_unknown32(expected_mem[i])) begin
+                preload_unknown_count = preload_unknown_count + 1;
+            end
+        end
 
-        $display("[MATMUL_TB] preload sample ext[0]=%08x ext[1]=%08x ext[79]=%08x ext[80]=%08x",
+        $display("[MATMUL_TB] preload sample ext[0]=%08x ext[1]=%08x ext[%0d]=%08x ext[%0d]=%08x",
                  ext_sram_sp.BRAM[0], ext_sram_sp.BRAM[1],
-                 ext_sram_sp.BRAM[79], ext_sram_sp.BRAM[80]);
-        $display("[MATMUL_TB] preload sample exp[0]=%08x exp[1]=%08x exp[79]=%08x exp[80]=%08x",
+                 source_words - 1, ext_sram_sp.BRAM[source_words - 1],
+                 result_base_word, ext_sram_sp.BRAM[result_base_word]);
+        $display("[MATMUL_TB] expected sample exp[0]=%08x exp[1]=%08x exp[%0d]=%08x exp[%0d]=%08x",
                  expected_mem[0], expected_mem[1],
-                 expected_mem[79], expected_mem[80]);
+                 result_base_word, expected_mem[result_base_word],
+                 result_end_word - 1, expected_mem[result_end_word - 1]);
         if (preload_unknown_count != 0) begin
-            $display("[MATMUL_TB] PRELOAD ERROR: %0d words contain X/Z in the checked source/result window",
+            $display("[MATMUL_TB] PRELOAD ERROR: %0d words contain X/Z in the checked source/expected result window",
                      preload_unknown_count);
             $finish;
         end
-        $display("[MATMUL_TB] PRELOAD OK: checked %0d words with no X/Z", check_words);
+        $display("[MATMUL_TB] PRELOAD OK: checked %0d source words and %0d expected result words with no X/Z",
+                 source_words, result_words);
     end
 endtask
 
@@ -373,6 +522,144 @@ assign uart_wen = (`UART_PSEL == 1'b1) && (`UART_PENABLE == 1'b1) && (`UART_PWRI
 assign uart_display = uart_wen && (`UART_WADDR == 8'h0);
 assign uart_data = `UART_WDATA;
 
+function line_is_matmul_start;
+    input unused;
+    begin
+        line_is_matmul_start =
+            (uart_line_len == 12) &&
+            (uart_line[0] == "M") &&
+            (uart_line[1] == "A") &&
+            (uart_line[2] == "T") &&
+            (uart_line[3] == "M") &&
+            (uart_line[4] == "U") &&
+            (uart_line[5] == "L") &&
+            (uart_line[6] == "_") &&
+            (uart_line[7] == "S") &&
+            (uart_line[8] == "T") &&
+            (uart_line[9] == "A") &&
+            (uart_line[10] == "R") &&
+            (uart_line[11] == "T");
+    end
+endfunction
+
+function line_is_matmul_done;
+    input unused;
+    begin
+        line_is_matmul_done =
+            (uart_line_len == 11) &&
+            (uart_line[0] == "M") &&
+            (uart_line[1] == "A") &&
+            (uart_line[2] == "T") &&
+            (uart_line[3] == "M") &&
+            (uart_line[4] == "U") &&
+            (uart_line[5] == "L") &&
+            (uart_line[6] == "_") &&
+            (uart_line[7] == "D") &&
+            (uart_line[8] == "O") &&
+            (uart_line[9] == "N") &&
+            (uart_line[10] == "E");
+    end
+endfunction
+
+function line_has_crc_prefix;
+    input unused;
+    begin
+        line_has_crc_prefix =
+            (uart_line_len == 21) &&
+            (uart_line[0] == "M") &&
+            (uart_line[1] == "A") &&
+            (uart_line[2] == "T") &&
+            (uart_line[3] == "M") &&
+            (uart_line[4] == "U") &&
+            (uart_line[5] == "L") &&
+            (uart_line[6] == "_") &&
+            (uart_line[7] == "C") &&
+            (uart_line[8] == "R") &&
+            (uart_line[9] == "C") &&
+            (uart_line[10] == "3") &&
+            (uart_line[11] == "2") &&
+            (uart_line[12] == "=");
+    end
+endfunction
+
+function is_hex_char;
+    input [7:0] ch;
+    begin
+        is_hex_char = ((ch >= "0") && (ch <= "9")) ||
+                      ((ch >= "a") && (ch <= "f")) ||
+                      ((ch >= "A") && (ch <= "F"));
+    end
+endfunction
+
+function [3:0] hex_value;
+    input [7:0] ch;
+    begin
+        if ((ch >= "0") && (ch <= "9")) begin
+            hex_value = ch - "0";
+        end else if ((ch >= "a") && (ch <= "f")) begin
+            hex_value = ch - "a" + 4'd10;
+        end else if ((ch >= "A") && (ch <= "F")) begin
+            hex_value = ch - "A" + 4'd10;
+        end else begin
+            hex_value = 4'h0;
+        end
+    end
+endfunction
+
+task process_uart_line;
+    integer hex_index;
+    reg [31:0] parsed_crc;
+    reg valid_crc;
+    begin
+        if (line_is_matmul_start(1'b0)) begin
+            if (start_seen) begin
+                $display("[MATMUL_TB] UART ERROR: duplicate MATMUL_START");
+            end
+            start_seen = 1'b1;
+            $display("[MATMUL_TB] UART: MATMUL_START captured at cycles=%0d", timeout_count);
+        end else if (line_has_crc_prefix(1'b0)) begin
+            parsed_crc = 32'b0;
+            valid_crc = 1'b1;
+            for (hex_index = 0; hex_index < 8; hex_index = hex_index + 1) begin
+                if (!is_hex_char(uart_line[13 + hex_index])) begin
+                    valid_crc = 1'b0;
+                end
+                parsed_crc = (parsed_crc << 4) | hex_value(uart_line[13 + hex_index]);
+            end
+
+            if (!start_seen) begin
+                $display("[MATMUL_TB] UART ERROR: MATMUL_CRC32 appeared before MATMUL_START");
+            end
+            if (crc_seen) begin
+                $display("[MATMUL_TB] UART ERROR: duplicate MATMUL_CRC32 line");
+            end
+            if (!valid_crc) begin
+                $display("[MATMUL_TB] UART ERROR: invalid MATMUL_CRC32 hex digits");
+            end
+
+            crc_seen = 1'b1;
+            reported_crc32 = parsed_crc;
+            crc_match = valid_crc && (parsed_crc == expected_crc32);
+            if (crc_match) begin
+                $display("[MATMUL_TB] UART CRC OK: reported=%08x expected=%08x",
+                         parsed_crc, expected_crc32);
+            end else begin
+                $display("[MATMUL_TB] UART CRC FAIL: reported=%08x expected=%08x",
+                         parsed_crc, expected_crc32);
+            end
+        end else if (line_is_matmul_done(1'b0)) begin
+            if (!start_seen) begin
+                $display("[MATMUL_TB] UART ERROR: MATMUL_DONE appeared before MATMUL_START");
+            end
+            if (!crc_seen) begin
+                $display("[MATMUL_TB] UART ERROR: MATMUL_DONE appeared before MATMUL_CRC32");
+            end
+            done_seen = 1'b1;
+            check_result;
+        end
+    end
+endtask
+
 always @(posedge clk) begin
     if (uart_display) begin
         uart_count <= uart_count + 1;
@@ -382,19 +669,17 @@ always @(posedge clk) begin
         end
         uart_shift[DONE_LEN-1] <= {24'b0, uart_data};
 
-        if ((uart_shift[1][7:0] == "M") &&
-            (uart_shift[2][7:0] == "A") &&
-            (uart_shift[3][7:0] == "T") &&
-            (uart_shift[4][7:0] == "M") &&
-            (uart_shift[5][7:0] == "U") &&
-            (uart_shift[6][7:0] == "L") &&
-            (uart_shift[7][7:0] == "_") &&
-            (uart_shift[8][7:0] == "D") &&
-            (uart_shift[9][7:0] == "O") &&
-            (uart_shift[10][7:0] == "N") &&
-            (uart_data == "E")) begin
-            done_seen <= 1'b1;
-            check_result;
+        if (uart_data == 8'h0a) begin
+            process_uart_line;
+            uart_line_len <= 0;
+        end else if (uart_data != 8'h0d) begin
+            if (uart_line_len < UART_LINE_MAX) begin
+                uart_line[uart_line_len] <= uart_data;
+                uart_line_len <= uart_line_len + 1;
+            end else begin
+                $display("[MATMUL_TB] UART ERROR: line longer than %0d characters", UART_LINE_MAX);
+                uart_line_len <= 0;
+            end
         end
     end
 end
@@ -507,26 +792,53 @@ task print_progress;
 endtask
 
 task check_result;
+    integer input_err_count;
+    integer result_err_count;
     begin
         $display("");
         $display("[MATMUL_TB] MATMUL_DONE captured after %0d clk cycles", timeout_count);
 
-        err_count = 0;
-        check_words = group_num * 80;
-        for (i = 0; i < check_words; i = i + 1) begin
+        input_err_count = 0;
+        result_err_count = 0;
+
+        for (i = 0; i < source_words; i = i + 1) begin
             if (ext_sram_sp.BRAM[i] !== expected_mem[i]) begin
-                if (err_count < 16) begin
-                    $display("[MATMUL_TB] mismatch word[%0d]: got=%08x expected=%08x",
+                if (input_err_count < 8) begin
+                    $display("[MATMUL_TB] source mismatch word[%0d]: got=%08x expected=%08x",
                              i, ext_sram_sp.BRAM[i], expected_mem[i]);
                 end
-                err_count = err_count + 1;
+                input_err_count = input_err_count + 1;
             end
         end
 
-        if (err_count == 0) begin
-            $display("[MATMUL_TB] PASS: source and result regions match expected image");
+        for (i = result_base_word; i < result_end_word; i = i + 1) begin
+            if (ext_sram_sp.BRAM[i] !== expected_mem[i]) begin
+                if (result_err_count < 16) begin
+                    $display("[MATMUL_TB] result mismatch word[%0d]: got=%08x expected=%08x",
+                             i, ext_sram_sp.BRAM[i], expected_mem[i]);
+                end
+                result_err_count = result_err_count + 1;
+            end
+        end
+
+        err_count = input_err_count + result_err_count;
+
+        if (!start_seen) begin
+            $display("[MATMUL_TB] FAIL: missing MATMUL_START");
+        end
+        if (!crc_seen) begin
+            $display("[MATMUL_TB] FAIL: missing MATMUL_CRC32=XXXXXXXX");
+        end
+        if (crc_seen && !crc_match) begin
+            $display("[MATMUL_TB] FAIL: UART CRC32 mismatch reported=%08x expected=%08x",
+                     reported_crc32, expected_crc32);
+        end
+
+        if ((err_count == 0) && start_seen && crc_seen && crc_match) begin
+            $display("[MATMUL_TB] PASS: source preserved, result region matches, UART CRC32 matches");
         end else begin
-            $display("[MATMUL_TB] FAIL: %0d mismatched words", err_count);
+            $display("[MATMUL_TB] FAIL: source mismatches=%0d result mismatches=%0d",
+                     input_err_count, result_err_count);
         end
         $finish;
     end

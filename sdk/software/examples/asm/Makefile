@@ -1,7 +1,8 @@
 TARGET = user-sample
 
 CFLAGS += -O3 -g
-MATMUL_GROUP_NUM ?= 10
+# SIM_FIX: keep the default local simulation aligned with sim/matmul_flow_tb.v; override to 5000 for full evaluation.
+MATMUL_GROUP_NUM ?= 50
 CFLAGS += -DMATMUL_GROUP_NUM=$(MATMUL_GROUP_NUM)
 
 C_SRCS := $(wildcard ./*.c )

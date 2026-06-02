@@ -186,7 +186,7 @@ begin
     begin
         if(uart_data==8'hff)
         begin
-            ;//$finish;
+            $write("");
         end
         else
         begin
