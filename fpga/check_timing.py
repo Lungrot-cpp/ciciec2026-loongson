@@ -13,11 +13,35 @@ def _parse_table_row(line: str) -> List[str]:
     return [col.strip() for col in line.strip().strip("|").split("|")]
 
 
+def _extract_design_summary_wns(lines: List[str]) -> float:
+    for index, line in enumerate(lines):
+        if "Design Timing Summary" in line:
+            for header_index, header_line in enumerate(lines[index + 1 : index + 30], index + 1):
+                if "WNS" not in header_line:
+                    continue
+
+                for data_line in lines[header_index + 1 : header_index + 8]:
+                    stripped = data_line.strip()
+                    if not stripped or set(stripped) <= set("- "):
+                        continue
+
+                    match = re.match(r"([-+]?\d+(?:\.\d+)?)\s+", stripped)
+                    if match:
+                        return float(match.group(1))
+
+    raise ValueError("No Design Timing Summary WNS value found")
+
+
 def extract_wns(report: Path) -> float:
     if not report.is_file():
         raise FileNotFoundError(f"Timing summary report not found: {report}")
 
     lines = report.read_text(errors="replace").splitlines()
+
+    try:
+        return _extract_design_summary_wns(lines)
+    except ValueError:
+        pass
 
     for index, line in enumerate(lines):
         if "WNS" not in line:
