@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module matmul_axi_slave (
     input             clk,
     input             resetn,
@@ -71,11 +73,30 @@ reg        busy;
 reg        done;
 reg        error;
 reg [3:0]  calc_index;
+reg [1:0]  mac_index;
+reg [4:0]  mul_bit;
+reg [63:0] mul_acc;
+reg [65:0] elem_acc;
 
 wire       write_fire;
 wire       start_fire;
 wire [11:0] write_offset = awaddr_hold[11:0];
 wire [11:0] read_offset  = s_axi_araddr[11:0];
+wire [11:0] write_a_delta = write_offset - ADDR_A_BASE;
+wire [11:0] write_b_delta = write_offset - ADDR_B_BASE;
+wire [11:0] read_a_delta  = read_offset - ADDR_A_BASE;
+wire [11:0] read_b_delta  = read_offset - ADDR_B_BASE;
+wire [11:0] read_c_delta  = read_offset - ADDR_C_BASE;
+wire [3:0]  write_a_index = write_a_delta[5:2];
+wire [3:0]  write_b_index = write_b_delta[5:2];
+wire [3:0]  read_a_index  = read_a_delta[5:2];
+wire [3:0]  read_b_index  = read_b_delta[5:2];
+wire [5:0]  read_c_index  = read_c_delta[7:2];
+wire [31:0] calc_a = a_data[{calc_index[3:2], mac_index}];
+wire [31:0] calc_b = b_data[{mac_index, calc_index[1:0]}];
+wire [63:0] mul_addend = calc_b[mul_bit] ? ({32'b0, calc_a} << mul_bit) : 64'b0;
+wire [63:0] mul_acc_next = mul_acc + mul_addend;
+wire [65:0] elem_acc_next = elem_acc + {2'b0, mul_acc_next};
 
 assign s_axi_awready = !aw_hold_valid;
 assign s_axi_wready  = !w_hold_valid;
@@ -97,34 +118,6 @@ function [31:0] apply_wstrb;
         if (strobe[1]) apply_wstrb[15:8]  = new_value[15:8];
         if (strobe[2]) apply_wstrb[23:16] = new_value[23:16];
         if (strobe[3]) apply_wstrb[31:24] = new_value[31:24];
-    end
-endfunction
-
-function [63:0] mul_u32_shift_add;
-    input [31:0] lhs;
-    input [31:0] rhs;
-    integer bit_index;
-    begin
-        mul_u32_shift_add = 64'b0;
-        for (bit_index = 0; bit_index < 32; bit_index = bit_index + 1) begin
-            if (rhs[bit_index]) begin
-                mul_u32_shift_add = mul_u32_shift_add + ({32'b0, lhs} << bit_index);
-            end
-        end
-    end
-endfunction
-
-function [65:0] calc_c_element;
-    input [3:0] index;
-    reg [1:0] row;
-    reg [1:0] col;
-    begin
-        row = index[3:2];
-        col = index[1:0];
-        calc_c_element = {2'b0, mul_u32_shift_add(a_data[{row, 2'd0}], b_data[{2'd0, col}])}
-                       + {2'b0, mul_u32_shift_add(a_data[{row, 2'd1}], b_data[{2'd1, col}])}
-                       + {2'b0, mul_u32_shift_add(a_data[{row, 2'd2}], b_data[{2'd2, col}])}
-                       + {2'b0, mul_u32_shift_add(a_data[{row, 2'd3}], b_data[{2'd3, col}])};
     end
 endfunction
 
@@ -206,6 +199,10 @@ always @(posedge clk) begin
         done          <= 1'b0;
         error         <= 1'b0;
         calc_index    <= 4'b0;
+        mac_index     <= 2'b0;
+        mul_bit       <= 5'b0;
+        mul_acc       <= 64'b0;
+        elem_acc      <= 66'b0;
 
         for (i = 0; i < 16; i = i + 1) begin
             a_data[i] <= 32'b0;
@@ -242,11 +239,11 @@ always @(posedge clk) begin
             end else if (write_offset == ADDR_GROUP_NUM) begin
                 group_num <= apply_wstrb(group_num, wdata_hold, wstrb_hold);
             end else if ((write_offset >= ADDR_A_BASE) && (write_offset < ADDR_B_BASE)) begin
-                a_data[(write_offset - ADDR_A_BASE) >> 2] <=
-                    apply_wstrb(a_data[(write_offset - ADDR_A_BASE) >> 2], wdata_hold, wstrb_hold);
+                a_data[write_a_index] <=
+                    apply_wstrb(a_data[write_a_index], wdata_hold, wstrb_hold);
             end else if ((write_offset >= ADDR_B_BASE) && (write_offset < ADDR_C_BASE)) begin
-                b_data[(write_offset - ADDR_B_BASE) >> 2] <=
-                    apply_wstrb(b_data[(write_offset - ADDR_B_BASE) >> 2], wdata_hold, wstrb_hold);
+                b_data[write_b_index] <=
+                    apply_wstrb(b_data[write_b_index], wdata_hold, wstrb_hold);
             end else if (write_offset == ADDR_STATUS) begin
                 if (wdata_hold[1]) done <= 1'b0;
                 if (wdata_hold[2]) error <= 1'b0;
@@ -270,11 +267,11 @@ always @(posedge clk) begin
             end else if (read_offset == ADDR_GROUP_NUM) begin
                 s_axi_rdata <= group_num;
             end else if ((read_offset >= ADDR_A_BASE) && (read_offset < ADDR_B_BASE)) begin
-                s_axi_rdata <= a_data[(read_offset - ADDR_A_BASE) >> 2];
+                s_axi_rdata <= a_data[read_a_index];
             end else if ((read_offset >= ADDR_B_BASE) && (read_offset < ADDR_C_BASE)) begin
-                s_axi_rdata <= b_data[(read_offset - ADDR_B_BASE) >> 2];
+                s_axi_rdata <= b_data[read_b_index];
             end else if ((read_offset >= ADDR_C_BASE) && (read_offset < (ADDR_C_BASE + 12'h0c0))) begin
-                s_axi_rdata <= c_read_word((read_offset - ADDR_C_BASE) >> 2);
+                s_axi_rdata <= c_read_word(read_c_index);
             end else begin
                 s_axi_rdata <= 32'b0;
             end
@@ -287,14 +284,35 @@ always @(posedge clk) begin
             done       <= 1'b0;
             error      <= 1'b0;
             calc_index <= 4'd0;
+            mac_index  <= 2'd0;
+            mul_bit    <= 5'd0;
+            mul_acc    <= 64'b0;
+            elem_acc   <= 66'b0;
         end else if (busy) begin
-            c_data[calc_index] <= calc_c_element(calc_index);
-            if (calc_index == 4'd15) begin
-                busy       <= 1'b0;
-                done       <= 1'b1;
-                calc_index <= 4'd0;
+            if (mul_bit == 5'd31) begin
+                if (mac_index == 2'd3) begin
+                    c_data[calc_index] <= elem_acc_next;
+                    mac_index          <= 2'd0;
+                    mul_bit            <= 5'd0;
+                    mul_acc            <= 64'b0;
+                    elem_acc           <= 66'b0;
+
+                    if (calc_index == 4'd15) begin
+                        busy       <= 1'b0;
+                        done       <= 1'b1;
+                        calc_index <= 4'd0;
+                    end else begin
+                        calc_index <= calc_index + 4'd1;
+                    end
+                end else begin
+                    mac_index <= mac_index + 2'd1;
+                    mul_bit   <= 5'd0;
+                    mul_acc   <= 64'b0;
+                    elem_acc  <= elem_acc_next;
+                end
             end else begin
-                calc_index <= calc_index + 4'd1;
+                mul_bit <= mul_bit + 5'd1;
+                mul_acc <= mul_acc_next;
             end
         end
     end
