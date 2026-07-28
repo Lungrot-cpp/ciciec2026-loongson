@@ -7,31 +7,30 @@ All rights reserved.
 Redistribution and use in source and binary forms, with or without modification,
 are permitted provided that the following conditions are met:
 
-1. Redistributions of source code must retain the above copyright notice, this 
+1. Redistributions of source code must retain the above copyright notice, this
 list of conditions and the following disclaimer.
 
-2. Redistributions in binary form must reproduce the above copyright notice, 
+2. Redistributions in binary form must reproduce the above copyright notice,
 this list of conditions and the following disclaimer in the documentation and/or
 other materials provided with the distribution.
 
-3. Neither the name of Loongson Technology Corporation Limited nor the names of 
-its contributors may be used to endorse or promote products derived from this 
+3. Neither the name of Loongson Technology Corporation Limited nor the names of
+its contributors may be used to endorse or promote products derived from this
 software without specific prior written permission.
 
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED 
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE 
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
 DISCLAIMED. IN NO EVENT SHALL LOONGSON TECHNOLOGY CORPORATION LIMITED BE LIABLE
-TO ANY PARTY FOR DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR 
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE 
-GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) 
-HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT 
+TO ANY PARTY FOR DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
 LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 --------------------------------------------------------------------------------
 ------------------------------------------------------------------------------*/
 
-`timescale 1ns / 1ps
 `include "config.h"
 
 module axi_uart_controller
@@ -102,7 +101,7 @@ uart0_dsr_i,
 uart0_dcd_i,
 uart0_ri_i,
 
-uart0_int 
+uart0_int
 );
 
 parameter ADDR_APB = 20,
@@ -177,7 +176,8 @@ input               uart0_ri_i;
 output uart0_int;
 
 assign  dma_req_o      = 1'b0;
-assign  nand_dma_ack_i = dma_ack_i; 
+wire    nand_dma_ack_i;
+assign  nand_dma_ack_i = dma_ack_i;
 
 wire                    apb_ready_cpu;
 wire                    apb_rw_cpu;
@@ -187,7 +187,7 @@ wire [ADDR_APB-1 :0]    apb_addr_cpu;
 wire [DATA_APB-1:0]     apb_datai_cpu;
 wire [DATA_APB-1:0]     apb_datao_cpu;
 wire                    apb_clk_cpu;
-wire                    apb_reset_n_cpu; 
+wire                    apb_reset_n_cpu;
 wire                    apb_word_trans_cpu;
 wire                    apb_valid_cpu;
 wire                    dma_grant;
@@ -200,7 +200,7 @@ wire                    apb_enab_dma;
 wire [31:0]             apb_wdata_dma;
 wire [31:0]             apb_rdata_dma;
 wire                    apb_clk_dma;
-wire                    apb_reset_n_dma; 
+wire                    apb_reset_n_dma;
 
 wire                apb_uart0_req;
 wire                apb_uart0_ack;
@@ -211,16 +211,16 @@ wire  [ADDR_APB -1:0] apb_uart0_addr;
 wire  [DATA_APB -1:0] apb_uart0_datai;
 wire  [DATA_APB -1:0] apb_uart0_datao;
 
-wire                apb_nand_req; 
-wire                apb_nand_ack; 
-wire                apb_nand_rw; 
-wire                apb_nand_enab; 
-wire                apb_nand_psel; 
-wire  [ADDR_APB -1:0] apb_nand_addr; 
-wire  [31:0]        apb_nand_datai; 
-wire  [31:0]        apb_nand_datao; 
+wire                apb_nand_req;
+wire                apb_nand_ack;
+wire                apb_nand_rw;
+wire                apb_nand_enab;
+wire                apb_nand_psel;
+wire  [ADDR_APB -1:0] apb_nand_addr;
+wire  [31:0]        apb_nand_datai;
+wire  [31:0]        apb_nand_datao;
 
-axi2apb_bridge AA_axi2apb_bridge_cpu 
+axi2apb_bridge AA_axi2apb_bridge_cpu
 (
 .clk                (clk                ),
 .rst_n              (rst_n              ),
@@ -312,7 +312,7 @@ apb_mux2 u_apb_mux2
 .apb0_addr          (apb_uart0_addr     ),
 .apb0_datai         (apb_uart0_datai    ),
 .apb0_datao         (apb_uart0_datao    ),
-                                        
+
 .apb1_req           (                   ),
 .apb1_ack           (1'b1               ),
 .apb1_rw            (                   ),
@@ -321,7 +321,7 @@ apb_mux2 u_apb_mux2
 .apb1_addr          (                   ),
 .apb1_datai         (                   ),
 .apb1_datao         (32'b0              )
-                                        
+
 );
 
 //uart0
@@ -353,4 +353,3 @@ UART_TOP uart0
 );
 
 endmodule
-

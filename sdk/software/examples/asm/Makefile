@@ -2,7 +2,7 @@ TARGET = user-sample
 
 CFLAGS += -O3 -g
 
-C_SRCS := $(wildcard ./*.c )
+C_SRCS := ./user-sample.c
 
 OBJDIR = obj
 COMMON_DIR = ../../bsp

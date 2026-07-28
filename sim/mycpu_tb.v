@@ -160,8 +160,8 @@ base_sram_sp (
 );
 
 sram_sp #(
-    .AW        ( 18     ),
-    .Init_File(`SRAM_Init_File))
+    .AW        ( 20     ),
+    .Init_File("none"))
 ext_sram_sp (
     .ram_addr                ( ext_ram_addr   ),
     .ram_be_n                ( ext_ram_be_n   ),
@@ -171,6 +171,17 @@ ext_sram_sp (
 
     .ram_data                ( ext_ram_data   )
 );
+
+integer matmul_ext_init_i;
+initial begin
+    for (matmul_ext_init_i = 0; matmul_ext_init_i < (1 << 20); matmul_ext_init_i = matmul_ext_init_i + 1) begin
+        ext_sram_sp.BRAM[matmul_ext_init_i] = 32'b0;
+    end
+    $display("[TB] loading matrix input ../../../../../../tools/matmul_testdata/matmul_source_ab.hex");
+    $readmemh("../../../../../../tools/matmul_testdata/matmul_source_ab.hex", ext_sram_sp.BRAM);
+    $display("[TB] matrix input sample ext_sram[0]=%08x ext_sram[1]=%08x ext_sram[12800]=%08x",
+             ext_sram_sp.BRAM[0], ext_sram_sp.BRAM[1], ext_sram_sp.BRAM[12800]);
+end
 
 //模拟串口打印
 wire uart_display;

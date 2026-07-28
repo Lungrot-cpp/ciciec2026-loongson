@@ -7,5 +7,40 @@ sdk/toolchains/loongson-*
 sdk/toolchains/*lib*
 sdk/software/examples/asm/obj
 tools/matmul_testdata/
-# sdk/*.mif
-# sdk/*.bin
+
+# Vivado generated projects, caches, and implementation outputs
+**/.Xil/
+**/*.cache/
+**/*.gen/
+**/*.runs/
+**/*.sim/
+**/.ip_user_files/
+fpga/build/
+fpga/int8_ip_view/
+fpga/person_light_project/
+fpga/person_video_project/
+*.jou
+*.log
+*.backup.*
+*.bak
+*.bak_*
+*.wdb
+*.dcp
+*.bit
+*.ltx
+*.str
+*.prj
+
+# Compiled software and local toolchains
+sdk/toolchains/
+**/__pycache__/
+**/obj/
+*.pyc
+*.bin
+*.mif
+
+# Local QA and temporary editor files
+.codex_qa/
+.$*
+*.bkp
+*修改前备份*

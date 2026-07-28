@@ -1,4 +1,3 @@
-`timescale 1ns / 1ps
 // Copyright 2018 ETH Zurich and University of Bologna.
 // Copyright and related rights are licensed under the Solderpad Hardware
 // License, Version 0.51 (the "License"); you may not use this file except in
@@ -97,13 +96,19 @@ module axi2sram_sp_external #(
     localparam              SEND_B      = 3'h3;
     localparam              WAIT_WVALID = 3'h4;
     localparam              WRITE_NOP   = 3'h5;
-    localparam              READ_ADDR   = 3'h6;
+    localparam              READ_DRAIN  = 3'h6;
 
     localparam              FIXED       = 2'b00;
     localparam              INCR        = 2'b01;
     localparam              WRAP        = 2'b10;
     
     reg [AXI_ADDR_WIDTH-1:0] req_addr_d, req_addr_q;
+    // Registered read response.  The SRAM address remains stable for a full
+    // sys_clk period before data_i is captured, while the previous captured
+    // beat can be returned through AXI in parallel.
+    reg [AXI_DATA_WIDTH-1:0] read_data_d, read_data_q;
+    reg                      read_valid_d, read_valid_q;
+    reg                      read_last_d, read_last_q;
     reg [7:0]                cnt_d, cnt_q;
 
     function automatic [AXI_ADDR_WIDTH-1:0] get_wrap_boundary;
@@ -135,7 +140,10 @@ module axi2sram_sp_external #(
         // this will overflow
         upper_wrap_boundary = wrap_boundary + ((ax_req_q_len + 1) << LOG_NR_BYTES);
         // calculate consecutive address
-        cons_addr = aligned_address + (cnt_q << LOG_NR_BYTES);
+        // Zero-extend the 8-bit beat counter before shifting.  Without this,
+        // INCR bursts longer than 64 words can wrap the byte offset at 8 bits.
+        cons_addr = aligned_address +
+                    ({{(AXI_ADDR_WIDTH-8){1'b0}}, cnt_q} << LOG_NR_BYTES);
 
         // Transaction attributes
         // default assignments
@@ -150,6 +158,9 @@ module axi2sram_sp_external #(
         // Memory default assignments
         data_o = s_wdata;
         be_o   = s_wstrb;
+        read_data_d      = read_data_q;
+        read_valid_d     = read_valid_q;
+        read_last_d      = read_last_q;
         we_o   = 1'b0;
         req_o  = 1'b0;
         addr_o = 'h0;
@@ -165,6 +176,7 @@ module axi2sram_sp_external #(
         // slave write data channel
         s_wready  = 1'b0;
         // write response channel
+        s_rdata   = read_data_q;
         s_bvalid  = 1'b0;
         s_bresp   = 1'b0;
         s_bid     = 1'b0;
@@ -192,6 +204,8 @@ module axi2sram_sp_external #(
                     req_addr_d     = s_araddr;
                     // save the ar_len
                     cnt_d          = 1;
+                    read_valid_d   = 1'b0;
+                    read_last_d    = 1'b0;
                 // ------------
                 // Write
                 // ------------
@@ -209,7 +223,7 @@ module axi2sram_sp_external #(
                     if (s_wvalid) begin
                         req_o          = 1'b1;
                         we_o           = 1'b1;
-                        state_d        = (s_wlast) ? SEND_B : WRITE_NOP;
+                        state_d        = (s_wlast) ? SEND_B : WRITE;
                         cnt_d          = 1;
                     // we still have to wait for the first w_valid to arrive
                     end else
@@ -231,57 +245,75 @@ module axi2sram_sp_external #(
             end
 
             READ: begin
-                // keep request to memory high
+                // Keep the current asynchronous SRAM address stable.  When
+                // the AXI response register has room, capture data_i and
+                // advance the SRAM address for the following cycle.
                 req_o  = 1'b1;
                 addr_o = req_addr_q;
-                // send the response
-                s_rvalid = 1'b1;
-                s_rdata  = data_i;
+                s_rvalid = read_valid_q;
+                s_rdata  = read_data_q;
                 s_rid    = ax_req_q_id;
-                s_rlast  = (cnt_q == ax_req_q_len + 1);
-                // check that the master is ready, the slave must not wait on this
-                if (s_rready) begin
-                    // we sent the last byte -> go back to idle
-                    if (s_rlast) begin
-                        state_d = IDLE;
-                        // we already got everything
-                    end
-                    else begin
-                        state_d = READ_ADDR;
+                s_rlast  = read_last_q;
+
+                if (!read_valid_q || s_rready) begin
+                    read_data_d  = data_i;
+                    read_valid_d = 1'b1;
+                    read_last_d  = (cnt_q == ax_req_q_len + 1'b1);
+
+                    if (cnt_q == ax_req_q_len + 1'b1) begin
+                        state_d = READ_DRAIN;
+                    end else begin
+                        case (ax_req_q_burst)
+                            FIXED: req_addr_d = req_addr_q;
+                            INCR:  req_addr_d = cons_addr;
+                            WRAP: begin
+                                if (cons_addr == upper_wrap_boundary) begin
+                                    req_addr_d = wrap_boundary;
+                                end else if (cons_addr > upper_wrap_boundary) begin
+                                    req_addr_d = ax_req_q_addr +
+                                                 ((cnt_q - ax_req_q_len) << LOG_NR_BYTES);
+                                end else begin
+                                    req_addr_d = cons_addr;
+                                end
+                            end
+                        endcase
+                        cnt_d = cnt_q + 1'b1;
                     end
                 end
             end
 
-            READ_ADDR: begin
-                // keep request to memory high
-                req_o  = 1'b1;
-                // send the response
-                s_rvalid = 1'b0;
-                // ----------------------------
-                // Next address generation
-                // ----------------------------
-                // handle the correct burst type
-                case (ax_req_q_burst)
-                    FIXED, INCR: addr_o = cons_addr;
-                    WRAP:  begin
-                        // check if the address reached warp boundary
-                        if (cons_addr == upper_wrap_boundary) begin
-                            addr_o = wrap_boundary;
-                        // address warped beyond boundary
-                        end else if (cons_addr > upper_wrap_boundary) begin
-                            addr_o = ax_req_q_addr + ((cnt_q - ax_req_q_len) << LOG_NR_BYTES);
-                        // we are still in the incremental regime
-                        end else begin
-                            addr_o = cons_addr;
-                        end
+            READ_DRAIN: begin
+                // The final SRAM word has been captured; hold it until AXI
+                // accepts the response, without exposing live SRAM data.
+                req_o    = 1'b1;
+                addr_o   = req_addr_q;
+                s_rvalid = read_valid_q;
+                s_rdata  = read_data_q;
+                s_rid    = ax_req_q_id;
+                s_rlast  = read_last_q;
+                if (read_valid_q && s_rready) begin
+                    read_valid_d = 1'b0;
+                    read_last_d  = 1'b0;
+                    if (s_arvalid) begin
+                        // The previous final beat is already registered and
+                        // accepted here, so the next burst may launch its
+                        // first SRAM address without an intervening IDLE
+                        // cycle.  Registered data capture remains unchanged.
+                        s_arready      = 1'b1;
+                        ax_req_d_id    = s_arid;
+                        ax_req_d_addr  = s_araddr;
+                        ax_req_d_len   = s_arlen;
+                        ax_req_d_size  = s_arsize;
+                        ax_req_d_burst = s_arburst;
+                        req_o          = 1'b1;
+                        addr_o         = s_araddr;
+                        req_addr_d     = s_araddr;
+                        cnt_d          = 1;
+                        state_d        = READ;
+                    end else begin
+                        state_d = IDLE;
                     end
-                endcase
-                // we need to change the address here for the upcoming request
-                // we can decrease the counter as the master has consumed the read data
-                cnt_d = cnt_q + 1;
-                // save the request address for the next cycle
-                req_addr_d = addr_o;
-                state_d = READ;
+                end
             end
 
             //ext SRAM need nop between continuous write operations
@@ -294,7 +326,7 @@ module axi2sram_sp_external #(
             WRITE: begin
 
                 s_wready = 1'b1;
-                state_d  = WRITE_NOP;
+                state_d  = WRITE;
 
                 // consume a word here
                 if (s_wvalid) begin
@@ -333,8 +365,24 @@ module axi2sram_sp_external #(
             SEND_B: begin
                 s_bvalid = 1'b1;
                 s_bid    = ax_req_q_id;
-                if (s_bready)
+                if (s_bready) begin
                     state_d = IDLE;
+                    read_valid_d   = 1'b0;
+                    read_last_d    = 1'b0;
+                    if (s_arvalid) begin
+                        s_arready      = 1'b1;
+                        ax_req_d_id    = s_arid;
+                        ax_req_d_addr  = s_araddr;
+                        ax_req_d_len   = s_arlen;
+                        ax_req_d_size  = s_arsize;
+                        ax_req_d_burst = s_arburst;
+                        state_d        = READ;
+                        req_o          = 1'b1;
+                        addr_o         = s_araddr;
+                        req_addr_d     = s_araddr;
+                        cnt_d          = 1;
+                    end
+                end
             end
 
         endcase
@@ -345,6 +393,9 @@ module axi2sram_sp_external #(
     // --------------
     always @(posedge clk or negedge resetn) begin
         if (~resetn) begin
+            read_data_q      <= 'h0;
+            read_valid_q     <= 1'b0;
+            read_last_q      <= 1'b0;
             state_q         <= IDLE;
             ax_req_q_addr   <= 32'h0;
             ax_req_q_burst  <= 2'h0;
@@ -354,6 +405,9 @@ module axi2sram_sp_external #(
             req_addr_q      <= 'h0;
             cnt_q           <= 8'h0;
         end else begin
+            read_data_q      <= read_data_d;
+            read_valid_q     <= read_valid_d;
+            read_last_q      <= read_last_d;
             state_q         <= state_d;
             ax_req_q_addr   <= ax_req_d_addr;
             ax_req_q_burst  <= ax_req_d_burst;

@@ -36,6 +36,7 @@ THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `define LED_ADDR            16'hf300 //1f20_f300
 `define SWITCH_ADDR         16'hf400 //1f20_f400
 `define SIMU_FLAG_ADDR      16'hf500 //1f20_f500 
+`define BUTTON_ADDR         16'hf600 //1f20_f600
 
 module confreg #(
     parameter   SIMULATION=1'b0
@@ -94,7 +95,7 @@ module confreg #(
     output            confreg_int
 );
 
-wire [3:0] touch_btn_data;//按键中断信号，上升沿触发
+wire [3:0] touch_btn_data;//????????????
 reg  [31:0] led_data;
 wire [31:0] switch_data;
 reg  [31:0] simu_flag;
@@ -104,7 +105,7 @@ wire [31:0] confreg_int_state;
 
 reg [31:0] sys_timer,sys_timer_cmp;
 reg sys_timer_en;
-reg timer_int;//定时器中断信号，高电平触发
+reg timer_int;//?????????????
 
 reg [31:0] digital_ctrl;
 reg [31:0] digital_data;
@@ -184,6 +185,7 @@ wire [31:0] rdata_d =   buf_addr[15:0] == (`CONFREG_INT_ADDR + 16'h0)     ? conf
                         buf_addr[15:0] == `LED_ADDR                       ? led_data              :
                         buf_addr[15:0] == `SWITCH_ADDR                    ? switch_data           :
                         buf_addr[15:0] == `SIMU_FLAG_ADDR                 ? simu_flag             :
+                        buf_addr[15:0] == `BUTTON_ADDR                    ? {28'd0, touch_btn_data} :
                         32'd0;
 
 always@(posedge aclk)
@@ -350,7 +352,55 @@ end
 //---------------------------{simulation flag}end------------------------//
 
 //-------------------------------{int_ctrl}begin----------------------------//
-//add your code
+// ???????? + ???
+wire [31:0] int_in;
+assign int_in[3:0]   = touch_btn;
+assign int_in[4]     = timer_int;
+assign int_in[5]     = dma_finish;
+assign int_in[6]     = fft_finish;
+assign int_in[31:7]  = 25'd0;
+
+// ?????????
+int_ctrl u_int_ctrl(
+    .clk        (aclk),
+    .rst_n      (aresetn),
+
+    .int_in     (int_in),
+    .int_en     (confreg_int_en),
+    .int_edge   (confreg_int_edge),
+    .int_pol    (confreg_int_pol),
+    .int_clr    (confreg_int_clr),
+    .int_set    (confreg_int_set),
+
+    .int_state  (confreg_int_state),
+    .int_out    (confreg_int)
+);
+
+// ??????
+wire write_int_en    = w_enter & (buf_addr[15:0]==`CONFREG_INT_ADDR+16'h0);
+wire write_int_edge  = w_enter & (buf_addr[15:0]==`CONFREG_INT_ADDR+16'h4);
+wire write_int_pol   = w_enter & (buf_addr[15:0]==`CONFREG_INT_ADDR+16'h8);
+wire write_int_clr   = w_enter & (buf_addr[15:0]==`CONFREG_INT_ADDR+16'hc);
+wire write_int_set   = w_enter & (buf_addr[15:0]==`CONFREG_INT_ADDR+16'h10);
+
+always @(posedge aclk or negedge aresetn) begin
+    if(!aresetn) begin
+        confreg_int_en    <= 32'd0;
+        confreg_int_edge  <= 32'd0;
+        confreg_int_pol   <= 32'd0;
+        confreg_int_clr   <= 32'd0;
+        confreg_int_set   <= 32'd0;
+    end else begin
+        confreg_int_clr <= 32'd0;
+        confreg_int_set <= 32'd0;
+        
+        if(write_int_en)    confreg_int_en    <= s_wdata;
+        if(write_int_edge)  confreg_int_edge  <= s_wdata;
+        if(write_int_pol)   confreg_int_pol   <= s_wdata;
+        if(write_int_clr)   confreg_int_clr   <= s_wdata;
+        if(write_int_set)   confreg_int_set   <= s_wdata;
+    end
+end
 
 //--------------------------------{int_ctrl}end-----------------------------//
 

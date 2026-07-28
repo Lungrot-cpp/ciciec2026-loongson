@@ -1,160 +1,180 @@
-#include <stdio.h> 
-#include <stdlib.h>
-#include <stdarg.h>
-#include <string.h>
 #include <stdint.h>
-#include <time.h>
-#include "ConvFuncs.h"
 #include "weights.h"
 #include "test_image.h"
-#include "common_func.h"
 
+unsigned long UART_BASE = 0xbf000000;
+unsigned long CONFREG_TIMER_BASE = 0xbf20f100;
+unsigned long CONFREG_CLOCKS_PER_SEC = 50000000L;
+unsigned long CORE_CLOCKS_PER_SEC = 33000000L;
 
-//BSP板级支持包所需全局变量
-unsigned long UART_BASE = 0xbf000000;					//UART16550的虚地址
-unsigned long CONFREG_TIMER_BASE = 0xbf20f100;			//CONFREG计数器的虚地址
-unsigned long CONFREG_CLOCKS_PER_SEC = 50000000L;		//CONFREG时钟频率
-unsigned long CORE_CLOCKS_PER_SEC = 33000000L;			//处理器核时钟频率
+#define LENET_BASE_ADDR       0xbf400000u
+#define LENET_CTRL            0x0000u
+#define LENET_STATUS          0x0004u
+#define LENET_VERSION         0x0008u
+#define LENET_IMAGE           0x0100u
+#define LENET_C1_W            0x1000u
+#define LENET_C1_B            0x1100u
+#define LENET_C2_W            0x1200u
+#define LENET_C2_B            0x2000u
+#define LENET_FC_W            0x2100u
+#define LENET_FC_B            0x7c00u
+#define LENET_FC_OUT          0x7d00u
 
-int start = 0;
+#define LENET_STATUS_BUSY     0x00000001u
+#define LENET_STATUS_DONE     0x00000002u
+#define LENET_STATUS_ERROR    0x00000004u
+#define LENET_STATUS_PRED_S   8u
 
-
-void InterruptInit(void)
+static inline void mmio_write(uint32_t offset, uint32_t value)
 {
-    // Enable button and timer Interrupt
-	RegWrite(0xbf20f004,0x0f);//edge
-	RegWrite(0xbf20f008,0x1f);//pol
-	RegWrite(0xbf20f00c,0x1f);//clr
-	RegWrite(0xbf20f000,0x1f);//en
+    *(volatile uint32_t *)(LENET_BASE_ADDR + offset) = value;
 }
 
-void HWI0_IntrHandler(void)
-{	
-	unsigned int int_state;
-	int_state = RegRead(0xbf20f014);
-
-	if(int_state & 0xf){
-		Button_IntrHandler(int_state & 0xf);
-	}
-}
-
-void Button_IntrHandler(unsigned char button_state)
+static inline uint32_t mmio_read(uint32_t offset)
 {
-	if((button_state & 0b0001) == 0b0001){
-		start = 1;
-		RegWrite(0xbf20f00c,0x1);//clr
-	}
+    return *(volatile uint32_t *)(LENET_BASE_ADDR + offset);
 }
 
+static void uart_putc(char ch)
+{
+    volatile unsigned char *uart = (volatile unsigned char *)UART_BASE;
 
-int compare(int32_t* dut, int32_t* ref, int size) {
-	for (int i = 0; i < size; i++) {
-		if (dut[i] != ref[i]) {
-			printf("Error at index %d: expected %d, got %d, %x\n", i, ref[i], dut[i], (uint32_t)&dut[i]);
-			return 1;
-		}
-	}
-	return 0;
+    while ((uart[5] & 0x20u) == 0u) {
+    }
+    uart[0] = (unsigned char)ch;
 }
 
-void printImage(int8_t* image, int height, int width) {
-	for (int i = 0; i < height; i++) {
-		for (int j = 0; j < width; j++) {
-			printf("%d ", image[i * width + j] != -1);
-		}
-		printf("\n");
-	}
-	printf("\n");	
+static void uart_puts(const char *s)
+{
+    while (*s != '\0') {
+        uart_putc(*s++);
+    }
 }
 
-void flush_dcache(int size) {
-	for (int i = 0; i < size; i++) {
-		int index = size << 4;
-		init_dcache_line(index);
-	}
+static void uart_put_hex32(uint32_t value)
+{
+    static const char hex[] = "0123456789abcdef";
+    int shift;
+
+    for (shift = 28; shift >= 0; shift -= 4) {
+        uart_putc(hex[(value >> shift) & 0xfu]);
+    }
 }
 
-int  simu_flag;
+static void uart_put_dec(uint32_t value)
+{
+    char buf[11];
+    int pos = 0;
 
-int main(int argc, char** argv) {
-	InterruptInit();
-	simu_flag = RegRead(0xbf20f500);
+    if (value == 0u) {
+        uart_putc('0');
+        return;
+    }
 
-	int32_t conv1_out[6][28][28] = { 0 };
-	int32_t pool1_out[6][14][14] = { 0 };
-	int32_t conv2_out[16][12][12] = { 0 };
-	int32_t pool2_out[16][6][6] = { 0 };
-	int32_t fc1_out[10] = { 0 };
-	int acc = 0;
-	int begin_clk, end_clk;
+    while (value != 0u && pos < 10) {
+        buf[pos++] = (char)('0' + (value % 10u));
+        value /= 10u;
+    }
+    while (pos > 0) {
+        uart_putc(buf[--pos]);
+    }
+}
 
-	int32_t accel_conv1_out[6][28][28];
-	int32_t accel_pool1_out[6][14][14] = { 0 };
-	int32_t accel_conv2_out[16][12][12] = { 0 };
-	int32_t accel_pool2_out[16][6][6] = { 0 };
-	int32_t accel_fc1_out[10] = { 0 };
+static void lenet_uart_init(void)
+{
+    volatile unsigned char *uart = (volatile unsigned char *)UART_BASE;
 
-	int test_idx = 0;
-	int test_num = 0;
+    uart[2] = 0x07;
+    uart[3] = 0x80;
+    uart[1] = 0x00;
+    uart[0] = 0x1b;
+    uart[3] = 0x03;
+    uart[4] = 0x00;
+}
 
-	printf("image num: %d\n", TEST_IMAGE_SIZE);
+static void write_i8_block(uint32_t base, const int8_t *data, uint32_t count)
+{
+    uint32_t i;
 
-	int clk, ret;
-	while (1) {
-		if(!simu_flag) delay_ms(200);
-		if (start | simu_flag) {
-			start = 0;
-			printf("start\n");
-			int gold_clk = 0;
-			if (!simu_flag) {
-				printImage(test_image[test_idx], 28, 28);
+    for (i = 0; i < count; i++) {
+        mmio_write(base + (i << 2), (uint32_t)(int32_t)data[i]);
+    }
+}
 
-				flush_dcache(256);
+static void write_i32_block(uint32_t base, const int32_t *data, uint32_t count)
+{
+    uint32_t i;
 
-				gold_clk = clock();
-				conv_func(test_image[test_idx], w_conv1, b_conv1, conv1_out, 0, 28, 28, 1, 1, 6, 3, 3);
-				relu_int(&conv1_out, 6 * 28 * 28);
-				pool_func(conv1_out, pool1_out, 6, 28, 28);
-				conv_func(pool1_out, w_conv2, b_conv2, conv2_out, 2, 14, 14, 0, 6, 16, 3, 3);
-				relu_int(&conv2_out, 16 * 12 * 12);
-				pool_func(conv2_out, pool2_out, 16, 12, 12);
-				linear_func(pool2_out, w_fc1, b_fc1, fc1_out, 576, 10);
-				gold_clk = clock() - gold_clk;
+    for (i = 0; i < count; i++) {
+        mmio_write(base + (i << 2), (uint32_t)data[i]);
+    }
+}
 
-				flush_dcache(256);
+int main(void)
+{
+    const int image_index = 0;
+    uint32_t version;
+    uint32_t status;
+    uint32_t pred;
+    uint32_t timeout;
+    uint32_t i;
 
-			}
+    lenet_uart_init();
+    uart_puts("LENET_SOC_START\n");
 
-			clk = clock();
-			accel_conv_func(test_image[test_idx], w_conv1, b_conv1, accel_conv1_out, 0, 28, 28, 1, 1, 6, 3, 3, 1);
-			accel_pool_func(accel_conv1_out, accel_pool1_out, 2, 6, 28, 28);
-			accel_conv_func(accel_pool1_out, w_conv2_rev, b_conv2, accel_conv2_out, 2, 14, 14, 0, 6, 16, 3, 3, 1);
-			accel_pool_func(accel_conv2_out, accel_pool2_out, 2, 16, 12, 12);
-			accel_linear_func(accel_pool2_out, w_fc1, b_fc1, accel_fc1_out, 576, 10);
-			clk = clock() - clk;
+    version = mmio_read(LENET_VERSION);
+    uart_puts("LENET_VERSION=");
+    uart_put_hex32(version);
+    uart_putc('\n');
 
-			int index = 0;
-			float max = accel_fc1_out[0];
-			for (int j = 1; j < 10; j++) {
-				if (accel_fc1_out[j] > max) {
-					index = j;
-					max = accel_fc1_out[j];
-				}
-			}
-			printf("recognized number: %d\n", index);
-			if (index == test_target[test_idx]) acc++;
-			test_num++;
-			test_idx = (test_idx + 1) % TEST_IMAGE_SIZE;
-			if (simu_flag) {
-				printf("Accuracy: %d/%d, clk: %d\n", 
-						acc, test_num, clk);
-			} else {
-				printf("Accuracy: %d/%d, gold_clk: %d, clk: %d speedup: %f\n", 
-						acc, test_num, gold_clk, clk, (float)gold_clk/(float)clk);
-			}
-            if (simu_flag) break;
-		}
-	}
+    mmio_write(LENET_CTRL, 2u);
+    write_i8_block(LENET_IMAGE, &test_image[image_index][0][0], 28u * 28u);
+    write_i8_block(LENET_C1_W, &w_conv1[0][0][0], 6u * 3u * 3u);
+    write_i32_block(LENET_C1_B, &b_conv1[0], 6u);
+    write_i8_block(LENET_C2_W, &w_conv2[0][0][0][0], 16u * 6u * 3u * 3u);
+    write_i32_block(LENET_C2_B, &b_conv2[0], 16u);
+    write_i8_block(LENET_FC_W, &w_fc1[0][0], 10u * 576u);
+    write_i32_block(LENET_FC_B, &b_fc1[0], 10u);
 
-	return 0;
+    uart_puts("LENET_LOAD_DONE\n");
+    mmio_write(LENET_CTRL, 1u);
+
+    timeout = 2000000u;
+    do {
+        status = mmio_read(LENET_STATUS);
+        timeout--;
+    } while (((status & LENET_STATUS_DONE) == 0u) && timeout != 0u);
+
+    pred = (status >> LENET_STATUS_PRED_S) & 0xfu;
+    uart_puts("LENET_STATUS=");
+    uart_put_hex32(status);
+    uart_putc('\n');
+    uart_puts("LENET_PRED=");
+    uart_put_dec(pred);
+    uart_putc('\n');
+    uart_puts("LENET_TARGET=");
+    uart_put_dec((uint32_t)test_target[image_index]);
+    uart_putc('\n');
+
+    uart_puts("LENET_FC=");
+    for (i = 0; i < 10u; i++) {
+        if (i != 0u) {
+            uart_putc(',');
+        }
+        uart_put_hex32(mmio_read(LENET_FC_OUT + (i << 2)));
+    }
+    uart_putc('\n');
+
+    if (timeout == 0u) {
+        uart_puts("LENET_TIMEOUT\n");
+    } else if ((status & LENET_STATUS_ERROR) != 0u) {
+        uart_puts("LENET_ERROR\n");
+    } else if (pred == (uint32_t)test_target[image_index]) {
+        uart_puts("LENET_PASS\n");
+    } else {
+        uart_puts("LENET_FAIL\n");
+    }
+
+    uart_puts("LENET_DONE\n");
+    return 0;
 }

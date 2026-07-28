@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="760" viewBox="0 0 1320 760">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#1f2937"/>
+    </marker>
+    <style>
+      .box { fill: #ffffff; stroke: #1f2937; stroke-width: 2; rx: 8; }
+      .top { fill: #eef6ff; stroke: #2563eb; stroke-width: 3; rx: 10; }
+      .bus { stroke: #1f2937; stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+      .ctrl { stroke: #2563eb; stroke-width: 2; fill: none; marker-end: url(#arrow); stroke-dasharray: 7 5; }
+      .data { stroke: #059669; stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+      .small { font: 18px Arial, sans-serif; fill: #374151; }
+      .title { font: 26px Arial, sans-serif; font-weight: bold; fill: #111827; }
+      .label { font: 20px Arial, sans-serif; font-weight: bold; fill: #111827; }
+      .note { font: 16px Arial, sans-serif; fill: #4b5563; }
+    </style>
+  </defs>
+
+  <rect x="30" y="30" width="1260" height="680" class="top"/>
+  <text x="60" y="75" class="title">soc_top: INT8 Conv2D Demo Wrapper Integration</text>
+  <text x="60" y="105" class="note">展示版 wrapper 只保留控制、DMA、缓冲和 MAC 计算层级，用于生成清晰例化图，不包含大规模寄存器阵列。</text>
+
+  <rect x="70" y="190" width="190" height="95" class="box"/>
+  <text x="105" y="230" class="label">LA500 CPU</text>
+  <text x="93" y="260" class="small">AXI master</text>
+
+  <rect x="350" y="170" width="230" height="135" class="box"/>
+  <text x="392" y="215" class="label">AxiCrossbar_2x8</text>
+  <text x="380" y="250" class="small">slave5: 0xbf30_0000</text>
+  <text x="390" y="278" class="small">master1: demo DMA</text>
+
+  <rect x="690" y="110" width="500" height="500" class="box"/>
+  <text x="740" y="150" class="label">u_conv2d_int8_demo_wrapper</text>
+
+  <rect x="730" y="190" width="165" height="85" class="box"/>
+  <text x="755" y="225" class="small">u_axi_ctrl</text>
+  <text x="748" y="252" class="note">配置/状态寄存器</text>
+
+  <rect x="970" y="190" width="165" height="85" class="box"/>
+  <text x="998" y="225" class="small">u_dma_ctrl</text>
+  <text x="993" y="252" class="note">AXI master 示例</text>
+
+  <rect x="735" y="345" width="135" height="70" class="box"/>
+  <text x="752" y="382" class="note">input buffer</text>
+
+  <rect x="910" y="345" width="135" height="70" class="box"/>
+  <text x="920" y="382" class="note">weight buffer</text>
+
+  <rect x="1085" y="345" width="135" height="70" class="box"/>
+  <text x="1104" y="382" class="note">bias buffer</text>
+
+  <rect x="820" y="480" width="190" height="85" class="box"/>
+  <text x="848" y="515" class="small">u_int8_mac_fsm</text>
+  <text x="858" y="542" class="note">INT8 multiply-accumulate</text>
+
+  <rect x="1040" y="480" width="145" height="85" class="box"/>
+  <text x="1058" y="515" class="small">u_output</text>
+  <text x="1058" y="542" class="note">result/status</text>
+
+  <rect x="350" y="450" width="230" height="95" class="box"/>
+  <text x="398" y="490" class="label">AXI RAM / I/O</text>
+  <text x="385" y="520" class="small">memory data path</text>
+
+  <path d="M 260 237 L 350 237" class="bus"/>
+  <text x="285" y="222" class="note">CPU AXI</text>
+
+  <path d="M 580 237 L 690 237" class="bus"/>
+  <text x="604" y="222" class="note">slave5 AXI-lite</text>
+
+  <path d="M 895 232 L 970 232" class="ctrl"/>
+  <text x="913" y="216" class="note">start/config</text>
+
+  <path d="M 1052 275 L 1052 450 L 580 498" class="bus"/>
+  <text x="920" y="452" class="note">demo AXI master1</text>
+
+  <path d="M 803 415 L 870 480" class="data"/>
+  <path d="M 978 415 L 940 480" class="data"/>
+  <path d="M 1152 415 L 985 480" class="data"/>
+  <text x="785" y="450" class="note">sample data</text>
+
+  <path d="M 1010 522 L 1040 522" class="data"/>
+  <path d="M 1113 480 L 1113 275 L 895 255" class="ctrl"/>
+  <text x="1030" y="310" class="note">status/result</text>
+
+  <path d="M 940 565 L 940 640 L 450 640 L 450 545" class="data"/>
+  <text x="615" y="628" class="note">可讲解的数据流：读输入/权重/偏置 -> MAC -> 写结果</text>
+
+  <text x="70" y="660" class="note">Vivado 视图建议：show_schematic [get_cells -hierarchical *u_conv2d_int8_demo_wrapper*]</text>
+</svg>
